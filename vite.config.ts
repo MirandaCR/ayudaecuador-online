@@ -68,7 +68,7 @@ export default defineConfig(() => {
               },
             },
             {
-              urlPattern: /\/api\/(?:public\/centers|v1\/public\/offline-pack\.lnd|v1\/infrastructure|v1\/emergencies|v1\/donations|v1\/sync\/manifest\.json)/i,
+              urlPattern: /\/api\/(?:public\/centers|v1\/public\/offline-pack\.lnd|v1\/infrastructure|v1\/emergencies|v1\/live|v1\/donations|v1\/sync\/manifest\.json)/i,
               handler: 'NetworkFirst',
               options: {
                 cacheName: 'ayudaec-offline-data',

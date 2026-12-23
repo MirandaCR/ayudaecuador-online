@@ -1,15 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Check,
+  CircleAlert,
+  CircleCheck,
+  CircleHelp,
+  CircleX,
   ExternalLink,
-  FileText,
-  Image as ImageIcon,
-  Link2,
   Search,
-  ShieldCheck,
   Sparkles,
   Upload,
+  type LucideIcon,
 } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { CHIP, FIELD, HINT, LABEL, TEXTAREA } from '../lib/formStyles';
+import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
 import {
   ECUADOR_PROVINCES,
@@ -30,10 +33,13 @@ import {
   type RegisteredEmergency,
 } from '../types/sitedeck';
 import ListSkeleton from './shell/ListSkeleton';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
 
 interface FactCheckDeskProps {
+  /** Rol verificado por el servidor: decide qué acciones se muestran. */
   activeRole: TacticalRoleId;
-  onSelectRole: (role: TacticalRoleId) => void;
+  section: 'factcheck' | 'emergencies';
   onEmergenciesChanged?: () => void;
 }
 
@@ -48,18 +54,73 @@ const PLATFORMS = [
   'Documento / captura directa',
 ];
 
-function verdictTone(verdict: FactCheckVerdict): string {
-  if (verdict === 'verificado_real') return 'text-emerald-700';
-  if (verdict === 'falso_manipulado') return 'text-red-700';
-  if (verdict === 'fuera_de_contexto' || verdict === 'parcialmente_cierto') return 'text-amber-700';
-  return 'text-slate-600';
+const VERDICTS = Object.keys(FACT_CHECK_VERDICT_LABELS) as FactCheckVerdict[];
+
+const VERDICT_LOOK: Record<FactCheckVerdict, { icon: LucideIcon; tone: string }> = {
+  verificado_real: { icon: CircleCheck, tone: 'bg-[var(--task-help)] text-[var(--ink-primary)]' },
+  falso_manipulado: { icon: CircleX, tone: 'bg-[var(--task-need)] text-[var(--ink-primary)]' },
+  fuera_de_contexto: { icon: CircleAlert, tone: 'bg-[var(--task-need)] text-[var(--ink-primary)]' },
+  parcialmente_cierto: { icon: CircleAlert, tone: 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]' },
+  en_revision: { icon: CircleHelp, tone: 'bg-[var(--surface-subtle)] text-[var(--ink-primary)]' },
+};
+
+const MEDIA_KINDS: { id: FactCheckMediaKind; label: string }[] = [
+  { id: 'url', label: 'Un enlace' },
+  { id: 'imagen', label: 'Una foto' },
+  { id: 'documento', label: 'Un documento' },
+  { id: 'texto', label: 'Un mensaje de texto' },
+];
+
+const ALERT_TONE: Partial<Record<EmergencyAlertLevel, string>> = {
+  roja: 'text-[var(--alert-red)]',
+  naranja: 'text-[var(--alert-orange)]',
+};
+
+function SourceLinks({ links }: { links: { label: string; url: string }[] }) {
+  if (links.length === 0) return null;
+  return (
+    <ul className="flex flex-wrap gap-x-5">
+      {links.map((link) => (
+        <li key={link.url}>
+          <a
+            href={link.url}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex min-h-11 items-center gap-1.5 text-sm font-semibold text-[var(--accent-ink)] underline underline-offset-4"
+          >
+            {link.label}
+            <ExternalLink className="size-3.5" aria-hidden="true" />
+          </a>
+        </li>
+      ))}
+    </ul>
+  );
 }
 
-function emergencyStatusTone(status: EmergencyStatus): string {
-  if (status === 'activa_verificada') return 'text-emerald-700';
-  if (status === 'en_monitoreo') return 'text-amber-700';
-  if (status === 'rechazada') return 'text-red-700';
-  return 'text-slate-600';
+function CheckList<Id extends string>({
+  legend,
+  options,
+  selected,
+  onToggle,
+}: {
+  legend: string;
+  options: readonly { id: Id; label: string }[];
+  selected: Id[];
+  onToggle: (id: Id) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="text-sm font-semibold text-[var(--ink-primary)]">{legend}</legend>
+      <div className="mt-2 flex flex-wrap gap-2">
+        {options.map((option) => (
+          <label key={option.id} className={CHIP}>
+            <input type="checkbox" className="sr-only" checked={selected.includes(option.id)} onChange={() => onToggle(option.id)} />
+            {option.label}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
 }
 
 async function stripExifToJpegDataUrl(file: File): Promise<{ dataUrl: string; name: string }> {
@@ -109,16 +170,16 @@ async function readDocumentDataUrl(file: File): Promise<{ dataUrl: string; name:
 
 export default function FactCheckDesk({
   activeRole,
-  onSelectRole,
+  section,
   onEmergenciesChanged,
 }: FactCheckDeskProps) {
   const isEditor = activeRole === 'official_media' || activeRole === 'super_admin';
-  const [tab, setTab] = useState<'factcheck' | 'emergencies'>('factcheck');
 
   // Data
   const [factChecks, setFactChecks] = useState<FactCheckItem[]>([]);
   const [emergencies, setEmergencies] = useState<RegisteredEmergency[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadFailed, setLoadFailed] = useState(false);
 
   // Filters
   const [fcQuery, setFcQuery] = useState('');
@@ -186,6 +247,9 @@ export default function FactCheckDesk({
       const emJson = await emRes.json();
       if (fcRes.ok && Array.isArray(fcJson.items)) setFactChecks(fcJson.items);
       if (emRes.ok && Array.isArray(emJson.emergencies)) setEmergencies(emJson.emergencies);
+      setLoadFailed(!fcRes.ok || !emRes.ok);
+    } catch {
+      setLoadFailed(true);
     } finally {
       setLoading(false);
     }
@@ -243,7 +307,7 @@ export default function FactCheckDesk({
         setVerdict(json.analysis.recommended_verdict);
       }
     } catch {
-      setFcError('Error de conexión con el asistente de revisión.');
+      setFcError('No hubo respuesta del asistente. Puedes enviarlo a revisar igual.');
     } finally {
       setAiLoading(false);
     }
@@ -257,7 +321,7 @@ export default function FactCheckDesk({
     try {
       const res = await fetch('/api/v1/factcheck', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           headline,
           claim_summary: claimSummary,
@@ -274,7 +338,6 @@ export default function FactCheckDesk({
           reference_source_url: refUrl,
           submitted_by_name: authorName || (isEditor ? 'Redacción verificada' : 'Reporte ciudadano'),
           ai_analysis: aiAnalysis,
-          actor_role: activeRole,
         }),
       });
       const json = await res.json();
@@ -307,9 +370,8 @@ export default function FactCheckDesk({
     try {
       const res = await fetch(`/api/v1/factcheck/${encodeURIComponent(id)}/review`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           verdict: reviewVerdict,
           explanation: reviewExplanation,
           reference_source_url: reviewRefUrl,
@@ -325,6 +387,8 @@ export default function FactCheckDesk({
       setReviewExplanation('');
       setReviewRefUrl('');
       await loadAll();
+    } catch {
+      setFcError('No se pudo publicar el resultado. Revisa tu conexión.');
     } finally {
       setReviewBusy(false);
     }
@@ -350,7 +414,7 @@ export default function FactCheckDesk({
     try {
       const res = await fetch('/api/v1/emergencies', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           title: emTitle,
           category: emCategory,
@@ -363,7 +427,6 @@ export default function FactCheckDesk({
           event_date: emDate,
           summary: emSummary,
           recommended_categories: emNeeds,
-          actor_role: activeRole,
           validate_now: isEditor && emValidateNow,
         }),
       });
@@ -396,9 +459,8 @@ export default function FactCheckDesk({
     try {
       const res = await fetch(`/api/v1/emergencies/${encodeURIComponent(id)}/status`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           status,
           note: `Actualizado a ${EMERGENCY_STATUS_LABELS[status]} desde mesa editorial.`,
         }),
@@ -410,838 +472,441 @@ export default function FactCheckDesk({
       }
       await loadAll();
       onEmergenciesChanged?.();
+    } catch {
+      setEmError('No se pudo actualizar el estado. Revisa tu conexión.');
     } finally {
       setEmActionBusy(null);
     }
   };
 
-  const activeEmergenciesCount = useMemo(
-    () => emergencies.filter((e) => e.status === 'activa_verificada' || e.status === 'en_monitoreo').length,
-    [emergencies]
+  const notices = (error: string | null, success: string | null) => (
+    <>
+      {error && <Notice tone="error">{error}</Notice>}
+      {success && <Notice tone="ok">{success}</Notice>}
+    </>
   );
 
-  return (
-    <div className="space-y-6">
-      {/* Header */}
-      <div className="border-b border-slate-200 pb-6 flex flex-col lg:flex-row lg:items-end justify-between gap-4">
-        <div className="max-w-2xl">
-          <p className="text-xs font-medium text-emerald-700 mb-2">
-            Mesa editorial y control contra desinformación
-          </p>
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
-            Verificación y emergencias reales
-          </h1>
-          <p className="mt-2 text-sm sm:text-base text-slate-600 leading-relaxed">
-            Revisa enlaces de redes sociales, fotos o documentos antes de compartirlos y registra emergencias únicamente con fuentes oficiales comprobables.
-          </p>
-          <p className="mt-2 text-xs text-slate-500 flex flex-wrap items-center gap-x-2 gap-y-1">
-            <span>Suscripción RSS 2.0:</span>
-            <a
-              href="/api/v1/feeds/factcheck.rss"
-              target="_blank"
-              rel="noreferrer"
-              className="text-emerald-800 hover:text-emerald-950 underline underline-offset-2"
-            >
-              Verificaciones
-            </a>
-            <span aria-hidden="true">·</span>
-            <a
-              href="/api/v1/feeds/emergencies.rss"
-              target="_blank"
-              rel="noreferrer"
-              className="text-emerald-800 hover:text-emerald-950 underline underline-offset-2"
-            >
-              Emergencias validadas
-            </a>
-          </p>
-        </div>
+  if (section === 'emergencies') {
+    return (
+      <div className="space-y-8">
+        <PageIntro title="Emergencias registradas" picture="megafono">
+          Solo entran con un enlace de respaldo, y una persona del equipo las valida. Si hay peligro ahora, llama al{' '}
+          <a href="tel:911" className="font-bold text-[var(--ink-primary)] underline underline-offset-4">
+            911
+          </a>
+          .
+        </PageIntro>
 
-        <label className="flex items-center gap-2 text-xs text-slate-500 shrink-0">
-          <span>Perfil editorial:</span>
-          <select
-            value={activeRole}
-            onChange={(e) => onSelectRole(e.target.value as TacticalRoleId)}
-            aria-label="Cambiar rol editorial"
-            className="nb-input px-2.5 py-1.5 text-xs font-medium text-slate-800"
-          >
-            <option value="public">Ciudadano (envía a revisión)</option>
-            <option value="official_media">Periodista / Medio verificado</option>
-            <option value="super_admin">Administrador (super_admin)</option>
-          </select>
-        </label>
-      </div>
+        {notices(emError, emSuccess)}
 
-      {/* Sub-tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div className="inline-flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-          <button
-            type="button"
-            onClick={() => setTab('factcheck')}
-            className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
-              tab === 'factcheck' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Verificar publicaciones y archivos ({factChecks.length})
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('emergencies')}
-            className={`px-4 py-1.5 text-xs font-medium rounded-md cursor-pointer transition-colors whitespace-nowrap ${
-              tab === 'emergencies' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-            }`}
-          >
-            Registro de emergencias ({activeEmergenciesCount} activas)
-          </button>
-        </div>
-
-        <p className="text-xs text-slate-500">
-          {isEditor
-            ? 'Puedes validar emergencias y publicar veredictos públicos.'
-            : 'Modo ciudadano: tus envíos pasan a revisión de periodistas verificados.'}
-        </p>
-      </div>
-
-      {tab === 'factcheck' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Fact-check submission form */}
-          <form onSubmit={handleSubmitFactCheck} className="lg:col-span-5 surface-panel p-5 space-y-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Publicar o enviar a verificación
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Calculamos una huella digital SHA-256 para detectar videos, fotos o PDFs reciclados.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-4 gap-1 p-1 bg-slate-100 rounded-lg">
-              {([
-                { id: 'url', label: 'Enlace', icon: Link2 },
-                { id: 'imagen', label: 'Foto', icon: ImageIcon },
-                { id: 'documento', label: 'Documento', icon: FileText },
-                { id: 'texto', label: 'Texto', icon: ShieldCheck },
-              ] as const).map((item) => {
-                const Icon = item.icon;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => setMediaKind(item.id)}
-                    className={`py-1.5 px-1 text-[11px] font-medium rounded-md cursor-pointer inline-flex items-center justify-center gap-1 transition-colors ${
-                      mediaKind === item.id
-                        ? 'bg-white text-slate-900 shadow-sm'
-                        : 'text-slate-600 hover:text-slate-900'
-                    }`}
-                  >
-                    <Icon className="w-3 h-3" />
-                    {item.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="fc-headline" className="text-xs font-medium text-slate-600 block">
-                Titular o descripción breve
-              </label>
-              <input
-                id="fc-headline"
-                type="text"
-                required
-                value={headline}
-                onChange={(e) => setHeadline(e.target.value)}
-                placeholder="Ej: Video viral afirma que se rompió un puente en..."
-                className="nb-input w-full px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <label htmlFor="fc-platform" className="text-xs font-medium text-slate-600 block">
-                  Plataforma / origen
-                </label>
-                <select
-                  id="fc-platform"
-                  value={platform}
-                  onChange={(e) => setPlatform(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-xs"
-                >
-                  {PLATFORMS.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="fc-province" className="text-xs font-medium text-slate-600 block">
-                  Provincia
-                </label>
-                <select
-                  id="fc-province"
-                  value={fcProvince}
-                  onChange={(e) => setFcProvince(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-xs"
-                >
-                  <option value="Nacional">Nacional</option>
-                  {ECUADOR_PROVINCES.map((p) => (
-                    <option key={p} value={p}>{p}</option>
-                  ))}
-                </select>
-              </div>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="fc-url" className="text-xs font-medium text-slate-600 block">
-                Enlace de la publicación, video o noticia (HTTPS)
-              </label>
-              <input
-                id="fc-url"
-                type="url"
-                value={sourceUrl}
-                onChange={(e) => setSourceUrl(e.target.value)}
-                placeholder="https://..."
-                className="nb-input w-full px-3 py-2 text-xs"
-              />
-            </div>
-
-            {(mediaKind === 'imagen' || mediaKind === 'documento') && (
-              <div className="space-y-2">
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept="image/jpeg,image/png,image/webp,application/pdf,text/plain"
-                  onChange={handleFileChange}
-                  className="hidden"
-                />
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  className="nb-btn w-full py-2.5 text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  {attachmentName
-                    ? `Archivo listo: ${attachmentName}`
-                    : 'Subir foto (JPG/PNG/WebP) o documento (PDF/TXT)'}
-                </button>
-                {attachmentDataUrl && mediaKind === 'imagen' && (
-                  <img
-                    src={attachmentDataUrl}
-                    alt="Vista previa sin metadatos EXIF"
-                    className="w-full max-h-40 object-cover rounded-lg border border-slate-200"
-                  />
-                )}
-              </div>
-            )}
-
-            <div className="space-y-1">
-              <label htmlFor="fc-claim" className="text-xs font-medium text-slate-600 block">
-                ¿Qué afirma este contenido?
-              </label>
-              <textarea
-                id="fc-claim"
-                rows={3}
-                required
-                value={claimSummary}
-                onChange={(e) => setClaimSummary(e.target.value)}
-                placeholder="Resume la afirmación, fecha que menciona o qué pide difundir..."
-                className="nb-input w-full px-3 py-2 text-xs"
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleAnalyzeWithAi}
-                disabled={aiLoading}
-                className="nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                {aiLoading ? 'Analizando...' : 'Analizar señales con IA'}
-              </button>
-              <span className="text-[11px] text-slate-400">
-                Solo apoyo editorial; el veredicto siempre es humano.
-              </span>
-            </div>
-
-            {aiAnalysis && (
-              <div className="bg-slate-50 border border-slate-200 rounded-lg p-3 space-y-1.5 text-xs">
-                <p className="font-semibold text-slate-900">
-                  Señal de riesgo: <span className={aiAnalysis.risk_signal === 'alto' ? 'text-red-700' : aiAnalysis.risk_signal === 'medio' ? 'text-amber-700' : 'text-emerald-700'}>{aiAnalysis.risk_signal}</span>
-                  {' · '}Sugerencia: {FACT_CHECK_VERDICT_LABELS[aiAnalysis.recommended_verdict]}
+        {loading && emergencies.length === 0 ? (
+          <ListSkeleton label="Cargando emergencias" className="space-y-3" rowClassName="rounded-2xl bg-[var(--surface-panel)] p-5 space-y-3" />
+        ) : loadFailed ? (
+          <Notice tone="error">No se pudieron cargar las emergencias. Revisa tu conexión e inténtalo de nuevo.</Notice>
+        ) : emergencies.length === 0 ? (
+          <p className="text-base text-[var(--ink-secondary)]">No hay emergencias registradas.</p>
+        ) : (
+          <ul className="divide-y divide-[var(--border-hairline)] rounded-2xl bg-[var(--surface-panel)] px-5">
+            {emergencies.map((em) => (
+              <li key={em.id} className="space-y-2 py-5">
+                <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                  <h3 className="text-lg font-bold text-[var(--ink-primary)]">{em.title}</h3>
+                  <p className={`text-sm font-bold ${ALERT_TONE[em.alert_level] ?? 'text-[var(--ink-primary)]'}`}>
+                    {EMERGENCY_ALERT_LABELS[em.alert_level]}
+                  </p>
+                </div>
+                <p className="text-sm text-[var(--ink-secondary)]">
+                  <strong className="text-[var(--ink-primary)]">{EMERGENCY_STATUS_LABELS[em.status]}</strong>.{' '}
+                  {EMERGENCY_CATEGORY_LABELS[em.category]}, {em.provinces.join(', ')}
+                  {em.cantons ? ` (${em.cantons})` : ''}. {em.event_date}
                 </p>
-                <p className="text-slate-600 leading-relaxed">{aiAnalysis.summary}</p>
-                {aiAnalysis.verification_questions?.length > 0 && (
-                  <p className="text-slate-500">
-                    <strong>Comprobar:</strong> {aiAnalysis.verification_questions.join(' · ')}
-                  </p>
+                <p className="max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">{em.summary}</p>
+                <SourceLinks links={em.sources} />
+                {isEditor && (
+                  <div className="flex flex-wrap gap-2 pt-1">
+                    {em.status !== 'activa_verificada' && (
+                      <Button className="h-11 cursor-pointer px-4" disabled={emActionBusy === em.id} onClick={() => handleChangeEmergencyStatus(em.id, 'activa_verificada')}>
+                        Validar como activa
+                      </Button>
+                    )}
+                    {em.status !== 'en_monitoreo' && em.status !== 'cerrada' && (
+                      <Button variant="outline" className="h-11 cursor-pointer px-4" disabled={emActionBusy === em.id} onClick={() => handleChangeEmergencyStatus(em.id, 'en_monitoreo')}>
+                        Pasar a monitoreo
+                      </Button>
+                    )}
+                    {em.status !== 'cerrada' && (
+                      <Button variant="outline" className="h-11 cursor-pointer px-4" disabled={emActionBusy === em.id} onClick={() => handleChangeEmergencyStatus(em.id, 'cerrada')}>
+                        Cerrar
+                      </Button>
+                    )}
+                    {em.status === 'pendiente_validacion' && (
+                      <Button variant="ghost" className="h-11 cursor-pointer px-4" disabled={emActionBusy === em.id} onClick={() => handleChangeEmergencyStatus(em.id, 'rechazada')}>
+                        Rechazar
+                      </Button>
+                    )}
+                  </div>
                 )}
-              </div>
-            )}
+              </li>
+            ))}
+          </ul>
+        )}
 
-            {emergencies.length > 0 && (
-              <div className="space-y-1">
-                <label htmlFor="fc-em" className="text-xs font-medium text-slate-600 block">
-                  Asociar a emergencia registrada (opcional)
-                </label>
-                <select
-                  id="fc-em"
-                  value={fcEmergencyId}
-                  onChange={(e) => setFcEmergencyId(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-xs"
-                >
-                  <option value="">Ninguna específica</option>
-                  {emergencies.map((em) => (
-                    <option key={em.id} value={em.id}>
-                      {em.code} · {em.title}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            )}
-
-            {isEditor && (
-              <div className="border-t border-slate-100 pt-4 space-y-3">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div className="space-y-1">
-                    <label htmlFor="fc-verdict" className="text-xs font-medium text-slate-600 block">
-                      Veredicto editorial
-                    </label>
-                    <select
-                      id="fc-verdict"
-                      value={verdict}
-                      onChange={(e) => setVerdict(e.target.value as FactCheckVerdict)}
-                      className="nb-input w-full px-3 py-2 text-xs font-medium"
-                    >
-                      {(Object.keys(FACT_CHECK_VERDICT_LABELS) as FactCheckVerdict[]).map((v) => (
-                        <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div className="space-y-1">
-                    <label htmlFor="fc-author" className="text-xs font-medium text-slate-600 block">
-                      Medio o periodista
-                    </label>
-                    <input
-                      id="fc-author"
-                      type="text"
-                      value={authorName}
-                      onChange={(e) => setAuthorName(e.target.value)}
-                      placeholder="Ej: Redacción / Verificador"
-                      className="nb-input w-full px-3 py-2 text-xs"
-                    />
-                  </div>
-                </div>
-
-                <div className="space-y-1">
-                  <label htmlFor="fc-expl" className="text-xs font-medium text-slate-600 block">
-                    Explicación pública / evidencia
-                  </label>
-                  <textarea
-                    id="fc-expl"
-                    rows={2}
-                    value={explanation}
-                    onChange={(e) => setExplanation(e.target.value)}
-                    placeholder="Indica cómo se contrastó (fecha real, geolocalización, vocero oficial)..."
-                    className="nb-input w-full px-3 py-2 text-xs"
-                  />
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                  <input
-                    type="text"
-                    value={refLabel}
-                    onChange={(e) => setRefLabel(e.target.value)}
-                    placeholder="Nombre de fuente de contraste"
-                    className="nb-input px-3 py-2 text-xs"
-                  />
-                  <input
-                    type="url"
-                    value={refUrl}
-                    onChange={(e) => setRefUrl(e.target.value)}
-                    placeholder="https://fuente-oficial..."
-                    className="nb-input px-3 py-2 text-xs"
-                  />
-                </div>
-              </div>
-            )}
-
-            {fcError && <p className="text-xs text-red-700">{fcError}</p>}
-            {fcSuccess && <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{fcSuccess}</p>}
-
-            <button
-              type="submit"
-              disabled={fcSubmitting}
-              className="nb-btn nb-btn-primary w-full py-2.5 text-xs cursor-pointer disabled:opacity-60"
-            >
-              {fcSubmitting
-                ? 'Guardando...'
-                : isEditor
-                  ? 'Publicar verificación'
-                  : 'Enviar a revisión de periodistas'}
-            </button>
-          </form>
-
-          {/* Right: Searchable public fact-check feed */}
-          <div className="lg:col-span-7 space-y-4">
-            <div className="flex flex-col sm:flex-row gap-2.5">
-              <div className="relative flex-1">
-                <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-                <input
-                  type="text"
-                  value={fcQuery}
-                  onChange={(e) => setFcQuery(e.target.value)}
-                  placeholder="Buscar por enlace, palabra clave, folio o hash SHA-256"
-                  className="nb-input w-full pl-9 pr-3 py-2 text-xs"
-                />
-              </div>
-              <select
-                value={fcVerdictFilter}
-                onChange={(e) => setFcVerdictFilter(e.target.value)}
-                aria-label="Filtrar por veredicto"
-                className="nb-input px-3 py-2 text-xs"
-              >
-                <option value="">Todos los veredictos</option>
-                {(Object.keys(FACT_CHECK_VERDICT_LABELS) as FactCheckVerdict[]).map((v) => (
-                  <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
-                ))}
-              </select>
-            </div>
-
-            <div className="surface-panel divide-y divide-slate-100">
-              {loading && factChecks.length === 0 ? (
-                <ListSkeleton label="Cargando verificaciones" className="divide-y divide-slate-100" />
-              ) : factChecks.length === 0 ? (
-                <div className="p-8 text-center space-y-1.5">
-                  <p className="text-sm font-medium text-slate-800">
-                    No hay verificaciones registradas todavía.
-                  </p>
-                  <p className="text-xs text-slate-500">
-                    Usa el formulario para comprobar un enlace de redes sociales, captura, foto o documento antes de compartirlo.
-                  </p>
-                </div>
-              ) : (
-                factChecks.map((item) => (
-                  <article key={item.id} className="p-5 space-y-2.5">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className={`font-semibold ${verdictTone(item.verdict)}`}>
-                          {FACT_CHECK_VERDICT_LABELS[item.verdict]}
-                        </span>
-                        <span className="text-slate-300">·</span>
-                        <span className="font-mono text-slate-500">{item.folio}</span>
-                        <span className="text-slate-300">·</span>
-                        <span className="text-slate-500">{item.platform} · {item.province}</span>
-                      </div>
-                      <span className="text-[11px] text-slate-400">
-                        {item.published_at ? item.published_at.slice(0, 10) : item.created_at.slice(0, 10)}
-                      </span>
-                    </div>
-
-                    <h3 className="text-sm font-semibold text-slate-900">{item.headline}</h3>
-                    <p className="text-xs text-slate-600 leading-relaxed">{item.claim_summary}</p>
-
-                    {item.image_preview_data_url && (
-                      <img
-                        src={item.image_preview_data_url}
-                        alt={item.headline}
-                        className="max-h-44 rounded-lg border border-slate-200 object-cover"
-                      />
-                    )}
-
-                    {item.explanation && (
-                      <p className="text-xs text-slate-800 bg-slate-50 border border-slate-200 rounded-lg px-3 py-2 leading-relaxed">
-                        <strong>Conclusión editorial:</strong> {item.explanation}
-                      </p>
-                    )}
-
-                    {item.duplicate_of_folio && (
-                      <p className="text-xs font-medium text-amber-800">
-                        Huella SHA-256 repetida: coincide con {item.duplicate_of_folio}.
-                      </p>
-                    )}
-
-                    <div className="flex flex-wrap items-center gap-4 text-[11px] text-slate-500">
-                      <span className="font-mono">SHA-256: {item.content_sha256.slice(0, 16)}…</span>
-                      {item.source_url && (
-                        <a
-                          href={item.source_url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="underline underline-offset-2 hover:text-slate-900 inline-flex items-center gap-1"
-                        >
-                          Publicación evaluada
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                      {item.reference_sources.map((src, i) => (
-                        <a
-                          key={`${item.id}-src-${i}`}
-                          href={src.url}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="text-emerald-700 underline underline-offset-2 hover:text-emerald-900 inline-flex items-center gap-1"
-                        >
-                          Fuente: {src.label}
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      ))}
-                    </div>
-
-                    {isEditor && (
-                      <div className="pt-1">
-                        {reviewingId === item.id ? (
-                          <div className="border-t border-slate-100 pt-3 space-y-2.5">
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                              <select
-                                value={reviewVerdict}
-                                onChange={(e) => setReviewVerdict(e.target.value as FactCheckVerdict)}
-                                className="nb-input px-2.5 py-1.5 text-xs"
-                              >
-                                {(Object.keys(FACT_CHECK_VERDICT_LABELS) as FactCheckVerdict[]).map((v) => (
-                                  <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
-                                ))}
-                              </select>
-                              <input
-                                type="url"
-                                value={reviewRefUrl}
-                                onChange={(e) => setReviewRefUrl(e.target.value)}
-                                placeholder="https://fuente-de-contraste..."
-                                className="nb-input px-2.5 py-1.5 text-xs"
-                              />
-                            </div>
-                            <textarea
-                              rows={2}
-                              value={reviewExplanation}
-                              onChange={(e) => setReviewExplanation(e.target.value)}
-                              placeholder="Explica la evidencia verificada..."
-                              className="nb-input w-full px-2.5 py-1.5 text-xs"
-                            />
-                            <div className="flex gap-2">
-                              <button
-                                type="button"
-                                disabled={reviewBusy}
-                                onClick={() => handleSaveReview(item.id)}
-                                className="nb-btn nb-btn-primary px-3 py-1.5 text-xs inline-flex items-center gap-1 cursor-pointer"
-                              >
-                                <Check className="w-3.5 h-3.5" />
-                                Publicar veredicto
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setReviewingId(null)}
-                                className="nb-btn px-3 py-1.5 text-xs cursor-pointer"
-                              >
-                                Cancelar
-                              </button>
-                            </div>
-                          </div>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setReviewingId(item.id);
-                              setReviewVerdict(item.verdict === 'en_revision' ? 'falso_manipulado' : item.verdict);
-                              setReviewExplanation(item.explanation || '');
-                            }}
-                            className="text-xs font-medium text-emerald-700 hover:text-emerald-900 cursor-pointer"
-                          >
-                            Emitir o actualizar veredicto
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </article>
-                ))
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {tab === 'emergencies' && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-          {/* Left: Register real emergency with mandatory source URL */}
-          <form onSubmit={handleCreateEmergency} className="lg:col-span-5 surface-panel p-5 space-y-4">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900">
-                Registrar emergencia con fuente
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                No se precargan emergencias antiguas. Toda entrada exige un enlace HTTPS de respaldo verificable.
-              </p>
-            </div>
-
-            <div className="space-y-1">
-              <label htmlFor="em-title" className="text-xs font-medium text-slate-600 block">
-                Nombre de la emergencia actual
+        <details className="group rounded-2xl bg-[var(--surface-panel)] p-5 sm:p-6">
+          <summary className="flex min-h-11 cursor-pointer items-center text-lg font-bold text-[var(--ink-primary)]">
+            Registrar una emergencia con su fuente
+          </summary>
+          <form onSubmit={handleCreateEmergency} className="mt-5 space-y-6">
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <label className={`${LABEL} sm:col-span-2 lg:col-span-3`}>
+                <span>¿Qué está pasando?</span>
+                <input required value={emTitle} onChange={(e) => setEmTitle(e.target.value)} placeholder="Desbordamiento del río en…" className={FIELD} />
               </label>
-              <input
-                id="em-title"
-                type="text"
-                required
-                value={emTitle}
-                onChange={(e) => setEmTitle(e.target.value)}
-                placeholder="Ej: Desbordamiento río / Corte de vía en..."
-                className="nb-input w-full px-3 py-2 text-sm"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-              <div className="space-y-1">
-                <label htmlFor="em-cat" className="text-xs font-medium text-slate-600 block">
-                  Tipo
-                </label>
-                <select
-                  id="em-cat"
-                  value={emCategory}
-                  onChange={(e) => setEmCategory(e.target.value as EmergencyTypeId)}
-                  className="nb-input w-full px-2.5 py-2 text-xs"
-                >
+              <label className={LABEL}>
+                <span>Tipo</span>
+                <select value={emCategory} onChange={(e) => setEmCategory(e.target.value as EmergencyTypeId)} className={FIELD}>
                   {EMERGENCY_CATEGORIES.map((c) => (
                     <option key={c.id} value={c.id}>{c.shortLabel}</option>
                   ))}
                 </select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="em-alert" className="text-xs font-medium text-slate-600 block">
-                  Nivel
-                </label>
-                <select
-                  id="em-alert"
-                  value={emAlert}
-                  onChange={(e) => setEmAlert(e.target.value as EmergencyAlertLevel)}
-                  className="nb-input w-full px-2.5 py-2 text-xs"
-                >
+              </label>
+              <label className={LABEL}>
+                <span>Nivel de alerta</span>
+                <select value={emAlert} onChange={(e) => setEmAlert(e.target.value as EmergencyAlertLevel)} className={FIELD}>
                   {(Object.keys(EMERGENCY_ALERT_LABELS) as EmergencyAlertLevel[]).map((lvl) => (
                     <option key={lvl} value={lvl}>{EMERGENCY_ALERT_LABELS[lvl]}</option>
                   ))}
                 </select>
-              </div>
-              <div className="space-y-1">
-                <label htmlFor="em-date" className="text-xs font-medium text-slate-600 block">
-                  Fecha
-                </label>
-                <input
-                  id="em-date"
-                  type="date"
-                  value={emDate}
-                  onChange={(e) => setEmDate(e.target.value)}
-                  className="nb-input w-full px-2.5 py-2 text-xs"
-                />
-              </div>
+              </label>
+              <label className={LABEL}>
+                <span>Fecha</span>
+                <input type="date" required value={emDate} onChange={(e) => setEmDate(e.target.value)} className={FIELD} />
+              </label>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-slate-600 block">
-                Provincias afectadas ({emProvinces.length})
-              </span>
-              <div className="max-h-32 overflow-y-auto border border-slate-200 rounded-lg p-2 grid grid-cols-2 gap-1 text-xs">
-                {ECUADOR_PROVINCES.map((prov) => (
-                  <label key={prov} className="flex items-center gap-1.5 cursor-pointer px-1 py-0.5 rounded hover:bg-slate-50">
-                    <input
-                      type="checkbox"
-                      checked={emProvinces.includes(prov)}
-                      onChange={() => toggleEmProvince(prov)}
-                      className="accent-emerald-700"
-                    />
-                    <span className="truncate">{prov}</span>
-                  </label>
-                ))}
-              </div>
+            <CheckList legend="Provincias afectadas" options={ECUADOR_PROVINCES.map((p) => ({ id: p, label: p }))} selected={emProvinces} onToggle={toggleEmProvince} />
+
+            <label className={LABEL}>
+              <span>Resumen de la situación</span>
+              <textarea required rows={3} value={emSummary} onChange={(e) => setEmSummary(e.target.value)} className={TEXTAREA} />
+            </label>
+
+            <div className="grid gap-5 sm:grid-cols-2">
+              <label className={LABEL}>
+                <span>Enlace de respaldo</span>
+                <input type="url" required value={emSourceUrl} onChange={(e) => setEmSourceUrl(e.target.value)} placeholder="https://" className={FIELD} />
+              </label>
+              <label className={LABEL}>
+                <span>Institución o medio que lo publica</span>
+                <input required value={emOrg} onChange={(e) => setEmOrg(e.target.value)} className={FIELD} />
+              </label>
+              <label className={LABEL}>
+                <span>Nombre del boletín o resolución (opcional)</span>
+                <input value={emSourceLabel} onChange={(e) => setEmSourceLabel(e.target.value)} className={FIELD} />
+              </label>
+              <label className={LABEL}>
+                <span>Cantones o zonas (opcional)</span>
+                <input value={emCantons} onChange={(e) => setEmCantons(e.target.value)} className={FIELD} />
+              </label>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                value={emCantons}
-                onChange={(e) => setEmCantons(e.target.value)}
-                placeholder="Cantones / zonas (opcional)"
-                className="nb-input px-3 py-2 text-xs"
-              />
-              <input
-                type="text"
-                required
-                value={emOrg}
-                onChange={(e) => setEmOrg(e.target.value)}
-                placeholder="Entidad o medio emisor *"
-                className="nb-input px-3 py-2 text-xs"
-              />
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-              <input
-                type="text"
-                value={emSourceLabel}
-                onChange={(e) => setEmSourceLabel(e.target.value)}
-                placeholder="Nombre de la fuente / resolución"
-                className="nb-input px-3 py-2 text-xs"
-              />
-              <input
-                type="url"
-                required
-                value={emSourceUrl}
-                onChange={(e) => setEmSourceUrl(e.target.value)}
-                placeholder="https://fuente-oficial... *"
-                className="nb-input px-3 py-2 text-xs"
-              />
-            </div>
-
-            <textarea
-              rows={3}
-              required
-              value={emSummary}
-              onChange={(e) => setEmSummary(e.target.value)}
-              placeholder="Resumen verificable de la situación y afectaciones actuales..."
-              className="nb-input w-full px-3 py-2 text-xs"
-            />
-
-            <div className="space-y-1.5">
-              <span className="text-xs font-medium text-slate-600 block">
-                Apoyos prioritarios sugeridos (opcional)
-              </span>
-              <div className="max-h-28 overflow-y-auto border border-slate-200 rounded-lg p-2 grid grid-cols-2 gap-1 text-xs">
-                {NEED_CATEGORIES.map((cat) => (
-                  <label key={cat.id} className="flex items-center gap-1.5 cursor-pointer px-1 py-0.5 rounded hover:bg-slate-50">
-                    <input
-                      type="checkbox"
-                      checked={emNeeds.includes(cat.id)}
-                      onChange={() => toggleEmNeed(cat.id)}
-                      className="accent-emerald-700"
-                    />
-                    <span className="truncate">{cat.label}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
+            <CheckList legend="Lo que más hace falta (opcional)" options={NEED_CATEGORIES} selected={emNeeds} onToggle={toggleEmNeed} />
 
             {isEditor && (
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={emValidateNow}
-                  onChange={(e) => setEmValidateNow(e.target.checked)}
-                  className="accent-emerald-700"
-                />
-                Publicar inmediatamente como activa y verificada
+              <label className="flex min-h-11 cursor-pointer items-center gap-3 text-base text-[var(--ink-primary)]">
+                <input type="checkbox" checked={emValidateNow} onChange={(e) => setEmValidateNow(e.target.checked)} className="size-5 accent-[var(--accent)]" />
+                Publicar de inmediato como activa y verificada
               </label>
             )}
-
-            {emError && <p className="text-xs text-red-700">{emError}</p>}
-            {emSuccess && <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-2">{emSuccess}</p>}
-
-            <button
-              type="submit"
-              disabled={emSubmitting}
-              className="nb-btn nb-btn-primary w-full py-2.5 text-xs cursor-pointer disabled:opacity-60"
-            >
-              {emSubmitting
-                ? 'Registrando...'
-                : isEditor && emValidateNow
-                  ? 'Registrar y validar emergencia'
-                  : 'Enviar emergencia para validación'}
-            </button>
+            {notices(emError, emSuccess)}
+            <Button type="submit" className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold" disabled={emSubmitting}>
+              {emSubmitting ? 'Registrando…' : isEditor && emValidateNow ? 'Registrar y validar' : 'Enviar para validación'}
+            </Button>
           </form>
+        </details>
+      </div>
+    );
+  }
 
-          {/* Right: Managed emergencies list */}
-          <div className="lg:col-span-7 surface-panel divide-y divide-slate-100">
-            {emergencies.length === 0 ? (
-              <div className="p-10 text-center space-y-2">
-                <p className="text-sm font-medium text-slate-800">
-                  Aún no hay emergencias registradas en el panel.
-                </p>
-                <p className="text-xs text-slate-500 max-w-md mx-auto leading-relaxed">
-                  Al registrar y validar una emergencia con su fuente oficial, aparecerá automáticamente en el Constructor de informes, en Noticias y alertas y en el Priorizador de donaciones.
-                </p>
-              </div>
-            ) : (
-              emergencies.map((em) => (
-                <article key={em.id} className="p-5 space-y-2">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2 text-xs">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className={`font-semibold ${emergencyStatusTone(em.status)}`}>
-                        {EMERGENCY_STATUS_LABELS[em.status]}
-                      </span>
-                      <span className="text-slate-300">·</span>
-                      <span className="font-medium text-slate-700">
-                        {EMERGENCY_ALERT_LABELS[em.alert_level]}
-                      </span>
-                      <span className="text-slate-300">·</span>
-                      <span className="font-mono text-slate-500">{em.code}</span>
-                    </div>
-                    <span className="text-slate-400 tabular-nums">{em.event_date}</span>
-                  </div>
+  const searching = Boolean(fcQuery.trim() || fcVerdictFilter);
 
-                  <h3 className="text-base font-semibold text-slate-900">{em.title}</h3>
-                  <p className="text-xs text-slate-500">
-                    {EMERGENCY_CATEGORY_LABELS[em.category]} · {em.provinces.join(', ')}
-                    {em.cantons ? ` (${em.cantons})` : ''} · Emisor: {em.issuing_org}
+  return (
+    <div className="space-y-12">
+      <section aria-labelledby="verificar-titulo" className="space-y-6">
+        <PageIntro id="verificar-titulo" title="¿Es cierto lo que te llegó?" picture="lupa">
+          Busca si ya lo revisamos antes de reenviarlo. Si no está, envíalo y lo revisa una persona.
+        </PageIntro>
+
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_16rem]">
+          <label className="relative block">
+            <span className="sr-only">Buscar una noticia, enlace o folio</span>
+            <Search className="pointer-events-none absolute left-3.5 top-1/2 size-5 -translate-y-1/2 text-[var(--accent)]" aria-hidden="true" />
+            <input
+              type="search"
+              value={fcQuery}
+              onChange={(e) => setFcQuery(e.target.value)}
+              placeholder="Palabra, enlace o folio"
+              className={`${FIELD} pl-11`}
+            />
+          </label>
+          <select value={fcVerdictFilter} onChange={(e) => setFcVerdictFilter(e.target.value)} aria-label="Resultado de la revisión" className={FIELD}>
+            <option value="">Todos los resultados</option>
+            {VERDICTS.map((v) => (
+              <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
+            ))}
+          </select>
+        </div>
+
+        {loading && factChecks.length === 0 ? (
+          <ListSkeleton label="Cargando verificaciones" className="space-y-3" rowClassName="rounded-2xl bg-[var(--surface-panel)] p-5 space-y-3" />
+        ) : loadFailed ? (
+          <Notice tone="error">No se pudo consultar. Revisa tu conexión e inténtalo de nuevo.</Notice>
+        ) : factChecks.length === 0 ? (
+          <p role="status" className="text-base text-[var(--ink-secondary)]">
+            {searching ? 'No encontramos nada con esa búsqueda. Puedes enviarlo a revisar aquí abajo.' : 'Todavía no hay noticias revisadas. Envía la primera aquí abajo.'}
+          </p>
+        ) : (
+          <ul className="space-y-3">
+            {factChecks.map((item) => {
+              const { icon: VerdictIcon, tone } = VERDICT_LOOK[item.verdict];
+              return (
+                <li key={item.id} className="rounded-2xl bg-[var(--surface-panel)] p-5 sm:p-6">
+                  <p className={`inline-flex items-center gap-2 rounded-full px-3.5 py-1.5 text-sm font-bold ${tone}`}>
+                    <VerdictIcon className="size-4.5" aria-hidden="true" />
+                    {FACT_CHECK_VERDICT_LABELS[item.verdict]}
                   </p>
-                  <p className="text-xs text-slate-600 leading-relaxed">{em.summary}</p>
-
-                  <div className="flex flex-wrap items-center gap-3 text-xs pt-1">
-                    {em.sources.map((src, idx) => (
-                      <a
-                        key={`${em.id}-src-${idx}`}
-                        href={src.url}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-emerald-700 hover:text-emerald-900 underline underline-offset-2 inline-flex items-center gap-1"
-                      >
-                        {src.label}
-                        <ExternalLink className="w-3 h-3" />
-                      </a>
-                    ))}
+                  <div className="mt-3 flex flex-col gap-5 sm:flex-row">
+                    <div className="min-w-0 flex-1 space-y-2">
+                      <h3 className="text-lg font-bold leading-snug text-[var(--ink-primary)]">{item.headline}</h3>
+                      <p className="max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">{item.claim_summary}</p>
+                      {item.explanation && (
+                        <p className="max-w-prose text-base leading-relaxed text-[var(--ink-primary)]">
+                          <strong>Lo que encontramos:</strong> {item.explanation}
+                        </p>
+                      )}
+                      {item.duplicate_of_folio && (
+                        <p className="text-sm font-semibold text-[var(--alert-orange)]">Es el mismo contenido de {item.duplicate_of_folio}.</p>
+                      )}
+                      <SourceLinks
+                        links={[...item.reference_sources, ...(item.source_url ? [{ label: 'Publicación revisada', url: item.source_url }] : [])]}
+                      />
+                      <p className="text-sm text-[var(--ink-secondary)]">
+                        {item.platform}, {item.province}. {(item.published_at ?? item.created_at).slice(0, 10)}. Folio {item.folio}
+                      </p>
+                    </div>
+                    {item.image_preview_data_url && (
+                      <img src={item.image_preview_data_url} alt={`Imagen revisada: ${item.headline}`} className="max-h-48 rounded-xl object-cover sm:w-56" />
+                    )}
                   </div>
 
-                  {isEditor && (
-                    <div className="flex flex-wrap items-center gap-2 pt-2">
-                      {em.status !== 'activa_verificada' && (
-                        <button
-                          type="button"
-                          disabled={emActionBusy === em.id}
-                          onClick={() => handleChangeEmergencyStatus(em.id, 'activa_verificada')}
-                          className="nb-btn nb-btn-primary px-2.5 py-1 text-xs cursor-pointer"
-                        >
-                          Validar activa
-                        </button>
-                      )}
-                      {em.status !== 'en_monitoreo' && em.status !== 'cerrada' && (
-                        <button
-                          type="button"
-                          disabled={emActionBusy === em.id}
-                          onClick={() => handleChangeEmergencyStatus(em.id, 'en_monitoreo')}
-                          className="nb-btn px-2.5 py-1 text-xs cursor-pointer"
-                        >
-                          Pasar a monitoreo
-                        </button>
-                      )}
-                      {em.status !== 'cerrada' && (
-                        <button
-                          type="button"
-                          disabled={emActionBusy === em.id}
-                          onClick={() => handleChangeEmergencyStatus(em.id, 'cerrada')}
-                          className="nb-btn px-2.5 py-1 text-xs cursor-pointer"
-                        >
-                          Cerrar
-                        </button>
-                      )}
-                      {em.status === 'pendiente_validacion' && (
-                        <button
-                          type="button"
-                          disabled={emActionBusy === em.id}
-                          onClick={() => handleChangeEmergencyStatus(em.id, 'rechazada')}
-                          className="text-xs text-red-700 hover:text-red-900 px-2 py-1 cursor-pointer"
-                        >
-                          Rechazar
-                        </button>
-                      )}
+                  {isEditor && reviewingId !== item.id && (
+                    <Button
+                      variant="outline"
+                      className="mt-4 h-11 cursor-pointer px-4"
+                      onClick={() => {
+                        setReviewingId(item.id);
+                        setReviewVerdict(item.verdict === 'en_revision' ? 'falso_manipulado' : item.verdict);
+                        setReviewExplanation(item.explanation || '');
+                      }}
+                    >
+                      Emitir o cambiar resultado
+                    </Button>
+                  )}
+                  {isEditor && reviewingId === item.id && (
+                    <div className="mt-5 space-y-4 border-t border-[var(--border-hairline)] pt-5">
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <label className={LABEL}>
+                          <span>Resultado</span>
+                          <select value={reviewVerdict} onChange={(e) => setReviewVerdict(e.target.value as FactCheckVerdict)} className={FIELD}>
+                            {VERDICTS.map((v) => (
+                              <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className={LABEL}>
+                          <span>Enlace que lo respalda</span>
+                          <input type="url" value={reviewRefUrl} onChange={(e) => setReviewRefUrl(e.target.value)} placeholder="https://" className={FIELD} />
+                        </label>
+                      </div>
+                      <label className={LABEL}>
+                        <span>Lo que encontraste</span>
+                        <textarea rows={3} value={reviewExplanation} onChange={(e) => setReviewExplanation(e.target.value)} className={TEXTAREA} />
+                      </label>
+                      {notices(fcError, null)}
+                      <div className="flex flex-wrap gap-2">
+                        <Button className="h-11 cursor-pointer px-4" disabled={reviewBusy} onClick={() => handleSaveReview(item.id)}>
+                          Publicar resultado
+                        </Button>
+                        <Button variant="ghost" className="h-11 cursor-pointer px-4" onClick={() => setReviewingId(null)}>
+                          Cancelar
+                        </Button>
+                      </div>
                     </div>
                   )}
-                </article>
-              ))
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </section>
+
+      <section aria-labelledby="enviar-revision" className="grid items-start gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+        <form onSubmit={handleSubmitFactCheck} className="space-y-6">
+          <h2 id="enviar-revision" className="text-2xl font-extrabold tracking-tight text-[var(--ink-primary)]">
+            Envíalo a revisar
+          </h2>
+
+          <fieldset>
+            <legend className="text-sm font-semibold text-[var(--ink-primary)]">¿Cómo te llegó?</legend>
+            <div className="mt-2 flex flex-wrap gap-2">
+              {MEDIA_KINDS.map((item) => (
+                <label key={item.id} className={CHIP}>
+                  <input type="radio" name="tipo-contenido" className="sr-only" checked={mediaKind === item.id} onChange={() => setMediaKind(item.id)} />
+                  {item.label}
+                </label>
+              ))}
+            </div>
+          </fieldset>
+
+          {mediaKind === 'url' && (
+            <label className={LABEL}>
+              <span>Enlace de la publicación</span>
+              <input type="url" value={sourceUrl} onChange={(e) => setSourceUrl(e.target.value)} placeholder="https://" className={FIELD} />
+            </label>
+          )}
+
+          {(mediaKind === 'imagen' || mediaKind === 'documento') && (
+            <div className="space-y-3">
+              <input
+                ref={fileInputRef}
+                id="fc-archivo"
+                type="file"
+                accept="image/jpeg,image/png,image/webp,application/pdf,text/plain"
+                onChange={handleFileChange}
+                className="peer sr-only"
+              />
+              <label
+                htmlFor="fc-archivo"
+                className="flex min-h-24 cursor-pointer items-center justify-center gap-3 rounded-2xl border-2 border-dashed border-[var(--border-strong)] bg-[var(--surface-panel)] px-5 text-center text-base font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)] peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-[var(--accent)]"
+              >
+                <Upload className="size-5 shrink-0" aria-hidden="true" />
+                <span className="min-w-0 break-words">{attachmentName ?? 'Elegir foto, PDF o texto'}</span>
+              </label>
+              <p className={HINT}>Quitamos la ubicación guardada en las fotos antes de enviarlas.</p>
+              {attachmentDataUrl && mediaKind === 'imagen' && (
+                <img src={attachmentDataUrl} alt="Vista previa de la foto elegida" className="max-h-56 rounded-xl object-contain" />
+              )}
+            </div>
+          )}
+
+          <label className={LABEL}>
+            <span>¿De qué trata?</span>
+            <input required value={headline} onChange={(e) => setHeadline(e.target.value)} placeholder="Un video dice que se cayó un puente en…" className={FIELD} />
+          </label>
+          <label className={LABEL}>
+            <span>¿Qué dice o qué pide hacer?</span>
+            <textarea required rows={3} value={claimSummary} onChange={(e) => setClaimSummary(e.target.value)} className={TEXTAREA} />
+          </label>
+
+          <div className="grid gap-5 sm:grid-cols-2">
+            <label className={LABEL}>
+              <span>¿Dónde lo viste?</span>
+              <select value={platform} onChange={(e) => setPlatform(e.target.value)} className={FIELD}>
+                {PLATFORMS.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+            <label className={LABEL}>
+              <span>Provincia de la que habla</span>
+              <select value={fcProvince} onChange={(e) => setFcProvince(e.target.value)} className={FIELD}>
+                <option value="Nacional">Todo el país</option>
+                {ECUADOR_PROVINCES.map((p) => (
+                  <option key={p} value={p}>{p}</option>
+                ))}
+              </select>
+            </label>
+          </div>
+
+          <div className="space-y-3">
+            <Button type="button" variant="outline" className="h-11 cursor-pointer px-4" disabled={aiLoading} onClick={handleAnalyzeWithAi}>
+              <Sparkles aria-hidden="true" />
+              {aiLoading ? 'Buscando señales…' : 'Buscar señales de engaño con IA'}
+            </Button>
+            <p className={HINT}>La IA solo orienta. El resultado lo decide una persona.</p>
+            {aiAnalysis && (
+              <div role="status" className="space-y-2 rounded-2xl bg-[var(--task-inform)] p-5 text-base leading-relaxed text-[var(--ink-primary)]">
+                <p className="font-bold">Riesgo {aiAnalysis.risk_signal}</p>
+                <p>{aiAnalysis.summary}</p>
+                {aiAnalysis.verification_questions?.length > 0 && (
+                  <ul className="list-disc space-y-1 pl-5">
+                    {aiAnalysis.verification_questions.map((question) => (
+                      <li key={question}>{question}</li>
+                    ))}
+                  </ul>
+                )}
+              </div>
             )}
           </div>
+
+          {isEditor && (
+            <fieldset className="space-y-5 border-t border-[var(--border-hairline)] pt-6">
+              <legend className="sr-only">Publicación del equipo editorial</legend>
+              <div className="grid gap-5 sm:grid-cols-2">
+                <label className={LABEL}>
+                  <span>Resultado</span>
+                  <select value={verdict} onChange={(e) => setVerdict(e.target.value as FactCheckVerdict)} className={FIELD}>
+                    {VERDICTS.map((v) => (
+                      <option key={v} value={v}>{FACT_CHECK_VERDICT_LABELS[v]}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className={LABEL}>
+                  <span>Medio o periodista</span>
+                  <input value={authorName} onChange={(e) => setAuthorName(e.target.value)} className={FIELD} />
+                </label>
+                <label className={LABEL}>
+                  <span>Nombre de la fuente</span>
+                  <input value={refLabel} onChange={(e) => setRefLabel(e.target.value)} className={FIELD} />
+                </label>
+                <label className={LABEL}>
+                  <span>Enlace de la fuente</span>
+                  <input type="url" value={refUrl} onChange={(e) => setRefUrl(e.target.value)} placeholder="https://" className={FIELD} />
+                </label>
+              </div>
+              <label className={LABEL}>
+                <span>Lo que encontraste</span>
+                <textarea rows={3} value={explanation} onChange={(e) => setExplanation(e.target.value)} className={TEXTAREA} />
+              </label>
+              {emergencies.length > 0 && (
+                <label className={LABEL}>
+                  <span>Emergencia relacionada (opcional)</span>
+                  <select value={fcEmergencyId} onChange={(e) => setFcEmergencyId(e.target.value)} className={FIELD}>
+                    <option value="">Ninguna</option>
+                    {emergencies.map((em) => (
+                      <option key={em.id} value={em.id}>{em.title}</option>
+                    ))}
+                  </select>
+                </label>
+              )}
+            </fieldset>
+          )}
+
+          {!reviewingId && notices(fcError, fcSuccess)}
+          <Button type="submit" className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold" disabled={fcSubmitting}>
+            {fcSubmitting ? 'Enviando…' : isEditor ? 'Publicar verificación' : 'Enviar a revisión'}
+          </Button>
+        </form>
+
+        <div className="rounded-2xl bg-[var(--task-need)] p-6 text-[var(--ink-primary)]">
+          <h2 className="text-lg font-bold">Desconfía si…</h2>
+          <ul className="mt-3 list-disc space-y-2 pl-5 text-base leading-relaxed">
+            <li>Pide depositar en la cuenta de una persona.</li>
+            <li>No dice quién lo publica ni cuándo pasó.</li>
+            <li>Te apura a reenviarlo a todos tus contactos.</li>
+            <li>Ninguna institución lo confirma en su página oficial.</li>
+          </ul>
         </div>
-      )}
+      </section>
     </div>
   );
 }

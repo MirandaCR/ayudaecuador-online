@@ -142,6 +142,7 @@ import {
 } from './server/volunteersStore.ts';
 import { extractCleanDocument } from './server/fastExtract.ts';
 import { searchInProcess } from './server/inProcessIndex.ts';
+import { getLiveSnapshot } from './server/liveSources.ts';
 import { buildLndCentersFeed, buildOfflinePackLnd } from './server/lndPack.ts';
 import { buildPaquidermusSyncDocuments } from './server/paquidermusSync.ts';
 import {
@@ -257,7 +258,8 @@ import {
   listThreadsForActor,
   resolveSessionFromAuthHeader,
 } from './server/messagingStore.ts';
-import { confirmDonationByQr } from './server/donationsStore.ts';
+import { confirmDonationByQr, isDeliveryCodeValid } from './server/donationsStore.ts';
+import { isDeliveryTeam, requireDeliveryTeam } from './server/auth/actor.ts';
 import {
   addAudit,
   createClaimRequest,
@@ -891,8 +893,23 @@ app.get('/api/v1/openapi.json', (req, res) => {
       '/api/v1/donations/{folio}/status': {
         patch: {
           summary: 'Avanza el estado verificable del lote (comprometido -> en_transito -> recibido_en_destino -> verificado)',
+          description: 'Requiere credencial de super_admin, coordinator, center_admin o field_reporter.',
+          responses: {
+            '200': { description: 'Lote actualizado con marca de tiempo' },
+            '401': { description: 'Falta credencial' },
+            '403': { description: 'El rol no opera entregas' },
+          },
+        },
+      },
+      '/api/v1/donations/{folio}/confirm-qr': {
+        post: {
+          summary: 'Confirma la recepción con el delivery_code impreso en la etiqueta, o con credencial del equipo de entregas',
           security: [],
-          responses: { '200': { description: 'Lote actualizado con marca de tiempo' } },
+          responses: {
+            '200': { description: 'Recepción confirmada' },
+            '403': { description: 'Código de entrega incorrecto y sin credencial' },
+            '409': { description: 'La recepción ya estaba confirmada' },
+          },
         },
       },
       '/api/v1/donations/{folio}/qr': {
@@ -900,6 +917,13 @@ app.get('/api/v1/openapi.json', (req, res) => {
           summary: 'Genera etiqueta QR SVG escaneable e imprimible para cajas/lotes (integrable con redir.page en Fase 1)',
           security: [],
           responses: { '200': { description: 'Metadatos del lote y SVG imprimible' } },
+        },
+      },
+      '/api/v1/live': {
+        get: {
+          summary: 'Avisos del INAMHI, temperatura del mar, lluvia prevista, tendencia de ríos y sismos, cada uno con su estado y hora',
+          security: [],
+          responses: { '200': { description: 'Una sección por fuente: live, saved (última copia) o unavailable' } },
         },
       },
       '/api/v1/emergencies': {
@@ -1881,7 +1905,7 @@ app.post('/api/v1/sources', (req, res) => {
   const addressSummary = typeof req.body?.address_summary === 'string' ? req.body.address_summary.trim() : '';
   const itemsSummary = typeof req.body?.items_summary === 'string' ? req.body.items_summary.trim() : '';
   const sourceUrl = typeof req.body?.source_url === 'string' && req.body.source_url.trim() ? req.body.source_url.trim() : null;
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const rawKind = typeof req.body?.origin_kind === 'string' ? req.body.origin_kind : 'post_x';
   const validKinds: SourceOriginKind[] = ['pdf_oficial', 'imagen_oficial', 'collage_no_verificado', 'post_x', 'rss_oficial', 'medio_privado'];
   const originKind: SourceOriginKind = validKinds.includes(rawKind as SourceOriginKind) ? (rawKind as SourceOriginKind) : 'post_x';
@@ -1928,7 +1952,7 @@ app.patch('/api/v1/sources/:code/review', (req, res) => {
     res.status(400).json({ error: 'Acción de revisión inválida.' });
     return;
   }
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const reason = typeof req.body?.reason === 'string' ? req.body.reason : '';
   const newTierRaw = Number(req.body?.new_tier || 0);
   const newTier: TrustTier | undefined = [1, 2, 3].includes(newTierRaw) ? (newTierRaw as TrustTier) : undefined;
@@ -2504,12 +2528,15 @@ app.post('/api/v1/donations', (req, res) => {
   }
 
   res.status(201).json({
-    donation: created,
-    message: `Compromiso ${created.folio} registrado. Puedes imprimir su etiqueta QR para rastrear la entrega.`,
+    donation: created.lot,
+    delivery_code: created.delivery_code,
+    message: `Compromiso ${created.lot.folio} registrado. Puedes imprimir su etiqueta QR para rastrear la entrega.`,
   });
 });
 
 app.patch('/api/v1/donations/:folio/status', (req, res) => {
+  const actor = requireDeliveryTeam(req, res);
+  if (!actor) return;
   const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : undefined;
   const validStatuses = new Set<DonationTrackingStatus>([
@@ -2535,7 +2562,7 @@ app.patch('/api/v1/donations/:folio/status', (req, res) => {
     return;
   }
   appendAuditLog({
-    actor_role: typeof req.body?.actor_role === 'string' ? req.body.actor_role : 'operator',
+    actor_role: actor.role,
     actor_label: 'Seguimiento de donación',
     ip: req.ip,
     user_agent: req.headers['user-agent'],
@@ -2547,8 +2574,17 @@ app.patch('/api/v1/donations/:folio/status', (req, res) => {
   res.json({ donation: result.lot });
 });
 
+/** Confirma quien tiene la etiqueta (su código) o alguien del equipo. El folio es público y no basta. */
 app.post('/api/v1/donations/:folio/confirm-qr', (req, res) => {
   const body = req.body ?? {};
+  if (!getPublicDonationLot(req.params.folio)) {
+    res.status(404).json({ error: 'Folio de donación no encontrado.' });
+    return;
+  }
+  if (!isDeliveryCodeValid(req.params.folio, body.delivery_code) && !isDeliveryTeam(resolveActor(req))) {
+    res.status(403).json({ error: 'El código de entrega no coincide. Está impreso en la etiqueta, debajo del folio.' });
+    return;
+  }
   const receiverName = typeof body.receiver_name === 'string' ? body.receiver_name.trim() : '';
   if (receiverName.length < 2) {
     res.status(422).json({ error: 'Indica el nombre de quien recibe el lote.' });
@@ -2605,7 +2641,14 @@ app.get('/api/v1/donations/:folio/qr', async (req, res) => {
 
   const origin = resolvePublicOrigin(req);
   const canonicalPath = `/#lote-${encodeURIComponent(lot.folio)}`;
-  const targetUrl = `${origin}${canonicalPath}`;
+  // Solo quien ya tiene el código recibe la etiqueta que lo incluye. Va tras «#»: el navegador no lo envía al
+  // servidor, y no pasa por el enlace corto porque su listado es público.
+  const headerCode = req.get('x-delivery-code');
+  const deliveryCode = isDeliveryCodeValid(lot.folio, headerCode)
+    ? String(headerCode).toUpperCase().replace(/[^A-Z0-9]/g, '')
+    : null;
+  const targetUrl = `${origin}${canonicalPath}${deliveryCode ? `.${deliveryCode}` : ''}`;
+  res.setHeader('Cache-Control', 'no-store, private');
 
   const shortLink = getOrCreateShortLink({
     kind: 'donation_lot',
@@ -2669,7 +2712,7 @@ app.get('/api/v1/donations/:folio/qr', async (req, res) => {
   }
 
   try {
-    const qrSvg = await QRCode.toString(internalShortUrl, {
+    const qrSvg = await QRCode.toString(deliveryCode ? targetUrl : internalShortUrl, {
       type: 'svg',
       width: 240,
       margin: 2,
@@ -2859,6 +2902,11 @@ function parseVerifiedAttachment(rawDataUrl: unknown): {
   return { valid: true, mime, base64, sizeBytes, isImage };
 }
 
+/** Clima, mar, ríos y sismos. El servidor consulta las fuentes: el visitante nunca les expone su IP. */
+app.get('/api/v1/live', async (_req, res) => {
+  res.json(await getLiveSnapshot());
+});
+
 app.get('/api/v1/emergencies', (req, res) => {
   const status = typeof req.query.status === 'string' ? req.query.status : undefined;
   const category = typeof req.query.category === 'string' ? req.query.category : undefined;
@@ -2900,7 +2948,7 @@ app.post('/api/v1/emergencies', async (req, res) => {
   const recommendedCategories = Array.isArray(body.recommended_categories)
     ? (body.recommended_categories as NeedCategory[]).slice(0, 13)
     : [];
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const validateNow = body.validate_now === true;
 
   if (title.length < 5 || title.length > 160) {
@@ -2966,7 +3014,7 @@ app.post('/api/v1/emergencies', async (req, res) => {
 });
 
 app.patch('/api/v1/emergencies/:id/status', async (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const nextStatus = typeof req.body?.status === 'string' ? req.body.status.trim() : '';
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
   const extraUrl = typeof req.body?.source_url === 'string' ? req.body.source_url.trim() : '';
@@ -3135,7 +3183,7 @@ app.post('/api/v1/factcheck', async (req, res) => {
   const submittedByName = typeof body.submitted_by_name === 'string' && body.submitted_by_name.trim()
     ? body.submitted_by_name.trim().slice(0, 120)
     : 'Redacción verificada';
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
 
   if (headline.length < 5 || headline.length > 180) {
     res.status(422).json({ error: 'Escribe un titular claro del contenido a verificar (5 a 180 caracteres).' });
@@ -3221,7 +3269,7 @@ app.post('/api/v1/factcheck', async (req, res) => {
 });
 
 app.patch('/api/v1/factcheck/:id/review', async (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const verdict = req.body?.verdict;
   const explanation = typeof req.body?.explanation === 'string' ? req.body.explanation.trim() : '';
   const refUrl = typeof req.body?.reference_source_url === 'string' ? req.body.reference_source_url.trim() : '';
@@ -3279,7 +3327,7 @@ app.get('/api/v1/intelligence/rss-sources', (_req, res) => {
 });
 
 app.post('/api/v1/intelligence/rss-sources', async (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!EDITORIAL_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo periodistas verificados (official_media) o super_admin pueden agregar nuevas fuentes RSS.',
@@ -3325,11 +3373,7 @@ app.post('/api/v1/intelligence/rss-sources', async (req, res) => {
 });
 
 app.delete('/api/v1/intelligence/rss-sources/:id', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string'
-    ? req.body.actor_role.trim()
-    : typeof req.query.actor_role === 'string'
-      ? req.query.actor_role.trim()
-      : 'public';
+  const actorRole = resolveActor(req).role;
   if (!EDITORIAL_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo periodistas verificados (official_media) o super_admin pueden quitar fuentes RSS.',
@@ -3941,7 +3985,7 @@ app.post('/api/v1/volunteers/worker-tasks/:taskId/submit', (req, res) => {
 });
 
 app.patch('/api/v1/volunteers/activities/:id/verify', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!VOLUNTEER_VERIFIER_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo coordinadores, administradores de centro, medios verificados o super_admin pueden validar horas.',
@@ -4258,7 +4302,7 @@ app.post('/api/v1/governance/entities', (req, res) => {
 });
 
 app.patch('/api/v1/governance/entities/:id/status', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!GOVERNANCE_ADMIN_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo un rol superior (super_admin, coordinador o medio acreditado) puede aprobar o suspender entidades.',
@@ -4288,7 +4332,7 @@ app.patch('/api/v1/governance/entities/:id/status', (req, res) => {
 });
 
 app.post('/api/v1/governance/entities/:id/assign-manager', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!GOVERNANCE_ADMIN_ROLES.has(actorRole)) {
     res.status(403).json({ error: 'No tienes permisos para asignar un Gestor de Centro.' });
     return;
@@ -4402,7 +4446,7 @@ app.post('/api/v1/infrastructure', (req, res) => {
 });
 
 app.patch('/api/v1/infrastructure/:id', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!GOVERNANCE_ADMIN_ROLES.has(actorRole) && actorRole !== 'center_admin') {
     res.status(403).json({ error: 'No tienes permisos para actualizar el estado de atención.' });
     return;
@@ -4473,7 +4517,7 @@ app.post('/api/v1/identity/session', createRateLimiter('identity_session', 20, 6
 
 app.get('/api/v1/messages/threads', (req, res) => {
   const session = resolveSessionFromAuthHeader(req.headers.authorization);
-  const viewerRole = typeof req.query.actor_role === 'string' ? req.query.actor_role : 'public';
+  const viewerRole = resolveActor(req).role;
   const isModerator = GOVERNANCE_ADMIN_ROLES.has(viewerRole) || viewerRole === 'center_admin';
   if (!session && !isModerator) {
     res.status(401).json({ error: 'Inicia tu identidad verificada para consultar conversaciones.' });
@@ -4525,7 +4569,7 @@ app.post('/api/v1/messages/threads', (req, res) => {
 
 app.post('/api/v1/messages/threads/:id/reply', (req, res) => {
   const session = resolveSessionFromAuthHeader(req.headers.authorization);
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const isModerator = GOVERNANCE_ADMIN_ROLES.has(actorRole) || actorRole === 'center_admin';
   const bodyText = typeof req.body?.message === 'string' ? req.body.message.trim() : '';
   if (bodyText.length < 2) {
@@ -4560,7 +4604,7 @@ app.post('/api/v1/messages/threads/:id/reply', (req, res) => {
 
 app.patch('/api/v1/messages/threads/:id/flag', (req, res) => {
   const session = resolveSessionFromAuthHeader(req.headers.authorization);
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const isModerator = GOVERNANCE_ADMIN_ROLES.has(actorRole) || actorRole === 'center_admin';
   const nextStatus = req.body?.status === 'bloqueado' ? 'bloqueado' : 'denunciado';
   if (nextStatus === 'bloqueado' && !isModerator) {
@@ -4967,7 +5011,7 @@ app.post('/api/v2/reunification/cases/:id/claims', createRateLimiter('phase2_cla
 });
 
 app.post('/api/v2/reunification/claims/:id/review', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const decision = typeof req.body?.decision === 'string' ? req.body.decision.trim() : '';
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
 
@@ -5004,7 +5048,7 @@ app.post('/api/v2/reunification/claims/:id/review', (req, res) => {
 });
 
 app.post('/api/v2/reunification/cases/:id/moderate', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const decision = typeof req.body?.decision === 'string' ? req.body.decision.trim() : '';
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
 
@@ -5037,7 +5081,7 @@ app.post('/api/v2/reunification/cases/:id/moderate', (req, res) => {
 });
 
 app.post('/api/v2/reunification/matches/:id/review', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   const decision = typeof req.body?.decision === 'string' ? req.body.decision.trim() : '';
   const note = typeof req.body?.note === 'string' ? req.body.note.trim() : '';
 
@@ -5373,7 +5417,7 @@ app.get('/api/v1/paquidermus/apps', (_req, res) => {
 });
 
 app.post('/api/v1/paquidermus/apps', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   if (!PAQUIDERMUS_ADMIN_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo los roles super_admin o coordinator pueden registrar apps y emitir tokens de Paquidermus.',
@@ -5405,7 +5449,7 @@ app.post('/api/v1/paquidermus/apps', (req, res) => {
 });
 
 app.post('/api/v1/paquidermus/apps/:id/rotate', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   if (!PAQUIDERMUS_ADMIN_ROLES.has(actorRole)) {
     res.status(403).json({ error: 'Solo super_admin o coordinator pueden rotar tokens.' });
     return;
@@ -5422,7 +5466,7 @@ app.post('/api/v1/paquidermus/apps/:id/rotate', (req, res) => {
 });
 
 app.post('/api/v1/paquidermus/apps/:id/revoke', (req, res) => {
-  const actorRole = typeof req.body?.actor_role === 'string' ? req.body.actor_role.trim() : '';
+  const actorRole = resolveActor(req).role;
   if (!PAQUIDERMUS_ADMIN_ROLES.has(actorRole)) {
     res.status(403).json({ error: 'Solo super_admin o coordinator pueden revocar apps.' });
     return;
@@ -6369,14 +6413,14 @@ app.post('/api/v1/ucan/principal', (req, res) => {
 
 app.post('/api/v1/ucan/issue', (req, res) => {
   const body = req.body ?? {};
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const parentToken = typeof body.parent_token === 'string' ? body.parent_token.trim() : '';
 
   // Issuing root tokens requires a coordinator/curator role; delegated attenuation is allowed if parent_token verifies.
   if (!parentToken && !INTAKE_CURATOR_ROLES.has(actorRole)) {
     res.status(403).json({
       error:
-        'Para emitir un token raíz cambia el rol superior a Coordinador, Medio Oficial, Reportero o Super Admin (o pega un token padre para delegar permisos atenuados).',
+        'Para emitir un token raíz activa una credencial de Coordinador, Medio Oficial, Reportero o Super Admin (o pega un token padre para delegar permisos atenuados).',
     });
     return;
   }
@@ -6427,7 +6471,7 @@ app.post('/api/v1/ucan/verify', (req, res) => {
 
 app.post('/api/v1/ucan/revoke', (req, res) => {
   const body = req.body ?? {};
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!INTAKE_CURATOR_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo roles de curación/coordinación pueden revocar tokens en la lista CRL.',
@@ -6481,7 +6525,7 @@ app.get('/api/v1/redir/status', (_req, res) => {
 
 app.post('/api/v1/redir/branded-domain', async (req, res) => {
   const body = req.body ?? {};
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   if (!INTAKE_CURATOR_ROLES.has(actorRole)) {
     res.status(403).json({
       error: 'Solo Coordinador o Super Admin puede registrar o validar un dominio de marca en redir.page.',
@@ -6499,7 +6543,7 @@ app.post('/api/v1/redir/branded-domain', async (req, res) => {
 
 app.post('/api/v1/redir/custom-link', async (req, res) => {
   const body = req.body ?? {};
-  const actorRole = typeof body.actor_role === 'string' ? body.actor_role.trim() : 'public';
+  const actorRole = resolveActor(req).role;
   const kindRaw = typeof body.kind === 'string' ? body.kind.trim() : 'center';
   if (!UCAN_VALID_SHORT_KINDS.has(kindRaw)) {
     res.status(422).json({
@@ -6593,6 +6637,8 @@ app.post('/api/v1/federated/deltas/sync', (req, res) => {
     res.status(422).json({ error: 'Envía events[] con al menos un delta para sincronizar.' });
     return;
   }
+  // El rol sale de la credencial de quien sincroniza, nunca del que declara cada delta.
+  const actorRole = mapFederatedRole(resolveActor(req).role);
   const normalized: SyncDeltaEvent[] = rawEvents.map((e: Record<string, unknown>) => ({
     event_id: String(e?.event_id || ''),
     idempotency_key: String(e?.idempotency_key || ''),
@@ -6623,7 +6669,7 @@ app.post('/api/v1/federated/deltas/sync', (req, res) => {
     prev_state: String(e?.prev_state || 'unknown'),
     next_state: String(e?.next_state || 'updated'),
     actor_did: String(e?.actor_did || 'did:key:anonymous'),
-    actor_role: mapFederatedRole(e?.actor_role),
+    actor_role: actorRole,
     human_signed: Boolean(e?.human_signed),
     reason: String(e?.reason || ''),
     payload_hash: String(e?.payload_hash || ''),
@@ -6695,10 +6741,10 @@ app.get('/api/v1/federated/edge-pack/:province', (req, res) => {
 
 app.post('/api/v1/federated/custody/create', async (req, res) => {
   const body = req.body ?? {};
-  const actorRole = mapFederatedRole(body.actor_role);
+  const actorRole = mapFederatedRole(resolveActor(req).role);
   if (actorRole === 'public_user') {
     res.status(403).json({
-      error: 'Cambia tu rol a Coordinador, Admin de Centro, Reportero o Super Admin para abrir custodia QR.',
+      error: 'Activa una credencial de Coordinador, Admin de Centro, Reportero o Super Admin para abrir custodia QR.',
     });
     return;
   }
@@ -6734,7 +6780,7 @@ app.post('/api/v1/federated/custody/:lotId/transition', (req, res) => {
     const lot = transitionCustodyLot({
       lot_id: req.params.lotId,
       next_status: nextRaw as CustodyStatus,
-      actor_role: mapFederatedRole(body.actor_role),
+      actor_role: mapFederatedRole(resolveActor(req).role),
       actor_id: typeof body.actor_id === 'string' ? body.actor_id.trim() : 'operador',
       location_label: typeof body.location_label === 'string' ? body.location_label.trim() : '',
       note: typeof body.note === 'string' ? body.note.trim() : '',

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { Flag, Lock, MessageSquare, Send, ShieldAlert } from 'lucide-react';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
+import { curatorTokenHeaders } from '../lib/curatorSession';
 
 interface IdentitySession {
   sender_id: string;
@@ -63,17 +64,17 @@ export default function SecureMessagingPanel({
 
   const loadThreads = useCallback(async () => {
     if (!authToken && !isModerator) return;
-    const headers: Record<string, string> = {};
+    const headers = curatorTokenHeaders();
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch(
-      `/api/v1/messages/threads?target_slug=${encodeURIComponent(targetSlug)}&actor_role=${encodeURIComponent(activeRole)}`,
+      `/api/v1/messages/threads?target_slug=${encodeURIComponent(targetSlug)}`,
       { headers }
     );
     if (res.ok) {
       const d = (await res.json()) as { threads?: MessageThread[] };
       setThreads(d.threads || []);
     }
-  }, [authToken, isModerator, targetSlug, activeRole]);
+  }, [authToken, isModerator, targetSlug]);
 
   useEffect(() => {
     void loadThreads();
@@ -130,12 +131,12 @@ export default function SecureMessagingPanel({
   const handleReply = async (threadId: string) => {
     const text = (replyDrafts[threadId] || '').trim();
     if (text.length < 2) return;
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers = curatorTokenHeaders({ 'Content-Type': 'application/json' });
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch(`/api/v1/messages/threads/${encodeURIComponent(threadId)}/reply`, {
       method: 'POST',
       headers,
-      body: JSON.stringify({ message: text, actor_role: activeRole }),
+      body: JSON.stringify({ message: text }),
     });
     if (res.ok) {
       setReplyDrafts((prev) => ({ ...prev, [threadId]: '' }));
@@ -144,13 +145,12 @@ export default function SecureMessagingPanel({
   };
 
   const handleFlag = async (threadId: string, status: 'denunciado' | 'bloqueado') => {
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    const headers = curatorTokenHeaders({ 'Content-Type': 'application/json' });
     if (authToken) headers.Authorization = `Bearer ${authToken}`;
     const res = await fetch(`/api/v1/messages/threads/${encodeURIComponent(threadId)}/flag`, {
       method: 'PATCH',
       headers,
       body: JSON.stringify({
-        actor_role: activeRole,
         status,
         reason: status === 'bloqueado' ? 'Bloqueado por moderación preventiva.' : 'Denunciado por posible uso indebido.',
       }),

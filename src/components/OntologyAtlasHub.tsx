@@ -337,7 +337,7 @@ export function OntologyAtlasHub({ actorRole }: { actorRole: string }) {
     setError(null);
     setFeedback(null);
     if (!isAdmin) {
-      setError('Cambia tu rol superior a Coordinador o Super Admin para crear o editar tipos.');
+      setError('Activa una credencial de Coordinador o Super Admin para crear o editar tipos.');
       return;
     }
     const cleanId = slugifyId(typeId || typeLabel);

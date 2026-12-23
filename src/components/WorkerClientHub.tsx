@@ -1,14 +1,17 @@
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { Button } from '@/components/ui/button';
+import { FIELD, LABEL } from '../lib/formStyles';
 import {
   Check,
   CheckCircle2,
   Copy,
-  Cpu,
   Download,
   FileText,
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
 
 interface WorkerMicroTask {
   task_id: string;
@@ -281,6 +284,122 @@ export default function WorkerClientHub({
 
   return (
     <div className="space-y-8">
+      <PageIntro title="Ayuda desde casa" picture="monitoreo">
+        Ayuda a confirmar datos de afiches y publicaciones. Son tareas cortas, y nada se publica sin que lo revise el equipo.
+      </PageIntro>
+
+      <label className={`max-w-md ${LABEL}`}>
+        <span>Tu código de voluntario o un alias</span>
+        <input value={workerCode} onChange={(e) => setWorkerCode(e.target.value)} placeholder="VOL-EC-2026-XXXX" className={FIELD} />
+      </label>
+
+      {notice && <Notice tone={notice.kind === 'ok' ? 'ok' : 'error'}>{notice.text}</Notice>}
+
+      {/* Real Micro-Tasks Queue from Quarantined Sources */}
+      <div className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="text-xl font-bold text-[var(--ink-primary)]">Tareas por hacer</h3>
+          <Button variant="outline" className="h-11 cursor-pointer px-4" onClick={() => void loadTasks()}>
+            <RefreshCw className={loadingTasks ? 'animate-spin' : ''} aria-hidden="true" />
+            Actualizar
+          </Button>
+        </div>
+        {!loadingTasks && tasks.length === 0 && (
+          <p className="text-base text-[var(--ink-secondary)]">No hay tareas pendientes ahora.</p>
+        )}
+
+        <ul className="divide-y divide-[var(--border-hairline)] rounded-2xl bg-[var(--surface-panel)] px-5 empty:hidden">
+          {tasks.map((task) => {
+            const isOpen = activeTaskId === task.task_id;
+            return (
+              <li key={task.task_id} className="py-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+                  <div className="space-y-1 min-w-0">
+                    <p className="text-sm text-[var(--ink-secondary)]">
+                      {task.province}, unos {task.estimated_minutes} min.{' '}
+                      {task.status === 'disponible'
+                        ? 'Disponible'
+                        : task.status === 'asignada'
+                          ? `Reservada por ${task.claimed_by_code}`
+                          : `Enviada (${task.submitted_folio})`}
+                    </p>
+                    <h4 className="text-base font-bold text-[var(--ink-primary)]">{task.title}</h4>
+                    <p className="text-base text-[var(--ink-secondary)] leading-relaxed">{task.description}</p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {task.status !== 'enviada_revision' ? (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          isOpen ? setActiveTaskId(null) : void handleClaim(task.task_id)
+                        }
+                        className="nb-btn nb-btn-soft min-h-11 px-4 text-sm cursor-pointer whitespace-nowrap"
+                      >
+                        {isOpen ? 'Cerrar' : task.status === 'asignada' ? 'Completar' : 'Tomar tarea'}
+                      </button>
+                    ) : (
+                      <span className="text-xs font-medium text-[var(--accent-ink)] inline-flex items-center gap-1">
+                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        Con recibo
+                      </span>
+                    )}
+                  </div>
+                </div>
+
+                {isOpen && (
+                  <form
+                    onSubmit={(e) => void handleSubmitTask(e, task.task_id)}
+                    className="pt-3 border-t border-[var(--border-hairline)] space-y-3"
+                  >
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                      <label className="block space-y-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                        <span>¿Qué encontraste?</span>
+                        <textarea
+                          required
+                          rows={2}
+                          value={findingText}
+                          onChange={(e) => setFindingText(e.target.value)}
+                          placeholder="Ej. Confirmé en la web del GAD que el horario sigue activo de 08h00 a 17h00..."
+                          className="nb-input min-h-12 w-full px-3.5 py-2.5 text-base font-normal"
+                        />
+                      </label>
+                      <label className="block space-y-1.5 text-sm font-semibold text-[var(--ink-primary)]">
+                        <span>Enlace que lo respalda (opcional)</span>
+                        <input
+                          type="url"
+                          value={findingUrl}
+                          onChange={(e) => setFindingUrl(e.target.value)}
+                          placeholder="https://..."
+                          className="nb-input min-h-12 w-full px-3.5 py-2.5 text-base font-normal"
+                        />
+                        {extracted && (
+                          <span className="block text-[11px] font-mono text-[var(--accent-ink)]">
+                            Adjuntará SHA-256 extraído: {extracted.content_sha256.slice(0, 14)}…
+                          </span>
+                        )}
+                      </label>
+                    </div>
+                    <div className="flex justify-end">
+                      <button
+                        type="submit"
+                        disabled={submittingTask}
+                        className="nb-btn nb-btn-primary min-h-11 px-5 text-sm cursor-pointer"
+                      >
+                        {submittingTask ? 'Enviando…' : 'Enviar resultado'}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+
+      <details className="space-y-6">
+        <summary className="flex min-h-11 w-fit cursor-pointer items-center text-base font-semibold text-[var(--ink-primary)] underline underline-offset-4">
+          Herramientas para equipos técnicos
+        </summary>
       {/* Worker Identity + Chain Verification Strip */}
       <div className="surface-panel p-5 sm:p-6 space-y-5">
         <div className="flex flex-col lg:flex-row lg:items-start justify-between gap-4">
@@ -307,17 +426,7 @@ export default function WorkerClientHub({
           </button>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 pt-2 border-t border-[var(--border-hairline)]">
-          <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
-            <span>Tu código o alias</span>
-            <input
-              type="text"
-              value={workerCode}
-              onChange={(e) => setWorkerCode(e.target.value)}
-              placeholder="VOL-EC-2026-XXXX"
-              className="nb-input w-full px-3 py-2 text-sm font-mono min-h-[42px]"
-            />
-          </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[var(--border-hairline)]">
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
             <span>Tipo de equipo</span>
             <select
@@ -355,129 +464,6 @@ export default function WorkerClientHub({
           </div>
         )}
 
-        {notice && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={`rounded-lg border px-4 py-3 text-xs ${
-              notice.kind === 'ok'
-                ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
-                : 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/30 text-red-900 dark:text-red-200'
-            }`}
-          >
-            {notice.text}
-          </div>
-        )}
-      </div>
-
-      {/* Real Micro-Tasks Queue from Quarantined Sources */}
-      <div className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h4 className="text-base font-bold text-[var(--ink-primary)] flex items-center gap-2">
-              <Cpu className="w-4 h-4 text-[var(--accent-ink)]" aria-hidden="true" />
-              Cola de tareas reales para verificación ({tasks.length})
-            </h4>
-            <p className="text-xs text-[var(--ink-muted)]">
-              Generadas directamente desde fuentes en cuarentena y posibles duplicados. Nunca publican sin revisión humana.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void loadTasks()}
-            className="nb-btn px-3 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <RefreshCw className={`w-3.5 h-3.5 ${loadingTasks ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Actualizar cola
-          </button>
-        </div>
-
-        <ul className="divide-y divide-[var(--border-hairline)] surface-panel px-5">
-          {tasks.map((task) => {
-            const isOpen = activeTaskId === task.task_id;
-            return (
-              <li key={task.task_id} className="py-4 space-y-3">
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-                  <div className="space-y-1 min-w-0">
-                    <p className="text-[11px] font-mono text-[var(--ink-muted)]">
-                      {task.task_id} · {task.province} · ~{task.estimated_minutes} min ·{' '}
-                      {task.status === 'disponible'
-                        ? 'Disponible'
-                        : task.status === 'asignada'
-                          ? `Reservada por ${task.claimed_by_code}`
-                          : `Enviada (${task.submitted_folio})`}
-                    </p>
-                    <h5 className="text-sm font-semibold text-[var(--ink-primary)]">{task.title}</h5>
-                    <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">{task.description}</p>
-                  </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    {task.status !== 'enviada_revision' ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          isOpen ? setActiveTaskId(null) : void handleClaim(task.task_id)
-                        }
-                        className="nb-btn nb-btn-soft px-3.5 py-2 text-xs cursor-pointer whitespace-nowrap min-h-[40px]"
-                      >
-                        {isOpen ? 'Cerrar' : task.status === 'asignada' ? 'Completar' : 'Tomar tarea'}
-                      </button>
-                    ) : (
-                      <span className="text-xs font-medium text-[var(--accent-ink)] inline-flex items-center gap-1">
-                        <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        Con recibo
-                      </span>
-                    )}
-                  </div>
-                </div>
-
-                {isOpen && (
-                  <form
-                    onSubmit={(e) => void handleSubmitTask(e, task.task_id)}
-                    className="pt-3 border-t border-[var(--border-hairline)] space-y-3"
-                  >
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                      <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
-                        <span>Resultado de tu verificación *</span>
-                        <textarea
-                          required
-                          rows={2}
-                          value={findingText}
-                          onChange={(e) => setFindingText(e.target.value)}
-                          placeholder="Ej. Confirmé en la web del GAD que el horario sigue activo de 08h00 a 17h00..."
-                          className="nb-input w-full px-3 py-2 text-xs font-normal"
-                        />
-                      </label>
-                      <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
-                        <span>URL HTTPS de respaldo (opcional)</span>
-                        <input
-                          type="url"
-                          value={findingUrl}
-                          onChange={(e) => setFindingUrl(e.target.value)}
-                          placeholder="https://..."
-                          className="nb-input w-full px-3 py-2 text-xs font-normal"
-                        />
-                        {extracted && (
-                          <span className="block text-[11px] font-mono text-[var(--accent-ink)]">
-                            Adjuntará SHA-256 extraído: {extracted.content_sha256.slice(0, 14)}…
-                          </span>
-                        )}
-                      </label>
-                    </div>
-                    <div className="flex justify-end">
-                      <button
-                        type="submit"
-                        disabled={submittingTask}
-                        className="nb-btn nb-btn-primary px-4 py-2 text-xs cursor-pointer min-h-[40px]"
-                      >
-                        {submittingTask ? 'Sellando recibo...' : 'Enviar con recibo firmado'}
-                      </button>
-                    </div>
-                  </form>
-                )}
-              </li>
-            );
-          })}
-        </ul>
       </div>
 
       {/* Fast Zero-Browser Extractor (webxtract-inspired) + Receipt Verifier */}
@@ -630,6 +616,7 @@ export default function WorkerClientHub({
           </div>
         </div>
       </div>
+      </details>
     </div>
   );
 }

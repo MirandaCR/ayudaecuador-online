@@ -1,16 +1,7 @@
-import { useCallback, useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import {
-  Camera,
-  CheckCircle2,
-  EyeOff,
-  Lock,
-  Plus,
-  Search,
-  ShieldCheck,
-  Sparkles,
-  Upload,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react';
+import { ArrowLeft, Camera, Search, Sparkles } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
 import type {
   AffinityBand,
@@ -20,40 +11,18 @@ import type {
   ReunificationDirection,
   ReunificationKind,
   ReunificationMatchCandidate,
-  ReunificationSummary,
 } from '../types/reunification';
+import { ECUADOR_PROVINCES } from '../types/sitedeck';
+import { FIELD, HINT, LABEL, PICTURE_OPTION, TEXTAREA } from '../lib/formStyles';
+import Pictogram from './illustrations/Pictogram';
 import ListSkeleton from './shell/ListSkeleton';
+import Notice from './shell/Notice';
+import PageIntro, { PAGE_HEADING } from './shell/PageIntro';
+import PillTabs from './shell/PillTabs';
 
 interface ReunificationPhase2DeckProps {
   activeRole: TacticalRoleId;
 }
-
-const ECUADOR_PROVINCES = [
-  'Azuay',
-  'Bolívar',
-  'Cañar',
-  'Carchi',
-  'Chimborazo',
-  'Cotopaxi',
-  'El Oro',
-  'Esmeraldas',
-  'Galápagos',
-  'Guayas',
-  'Imbabura',
-  'Loja',
-  'Los Ríos',
-  'Manabí',
-  'Morona Santiago',
-  'Napo',
-  'Orellana',
-  'Pastaza',
-  'Pichincha',
-  'Santa Elena',
-  'Santo Domingo de los Tsáchilas',
-  'Sucumbíos',
-  'Tungurahua',
-  'Zamora Chinchipe',
-];
 
 /**
  * Re-encodes an uploaded image through an HTML canvas to remove hidden GPS/EXIF metadata
@@ -96,49 +65,97 @@ function stripExifAndResizeImage(file: File): Promise<string> {
   });
 }
 
-function caseStatusInfo(status: PublicReunificationCase['status']): { text: string; cls: string } {
-  switch (status) {
-    case 'active':
-      return { text: 'En búsqueda / activo', cls: 'text-emerald-700' };
-    case 'pending_review':
-      return { text: 'Por revisar', cls: 'text-amber-700' };
-    case 'potential_match':
-      return { text: 'Posible coincidencia', cls: 'text-sky-700' };
-    case 'reunited':
-      return { text: 'Reunificado', cls: 'text-emerald-800' };
-    case 'rejected':
-      return { text: 'Descartado', cls: 'text-red-700' };
-    default:
-      return { text: 'Archivado', cls: 'text-slate-500' };
-  }
+const CASE_STATUS: Record<PublicReunificationCase['status'], string> = {
+  active: 'Seguimos buscando',
+  pending_review: 'Por revisar',
+  potential_match: 'Hay un caso parecido',
+  reunited: 'Ya están juntos',
+  rejected: 'Descartado',
+  archived: 'Archivado',
+};
+
+const CLAIM_STATUS: Record<ClaimStatus, string> = {
+  pending_verification: 'En revisión',
+  authorized_supervised: 'Encuentro supervisado autorizado',
+  more_proof_needed: 'Faltan pruebas',
+  rejected: 'Rechazada',
+};
+
+const AFFINITY: Record<AffinityBand, string> = {
+  alta: 'Se parecen mucho',
+  media: 'Se parecen en parte',
+  baja: 'Se parecen poco',
+};
+
+const directionLabel = (item: PublicReunificationCase) =>
+  item.direction === 'missing'
+    ? item.subject_kind === 'pet' ? 'Buscan a su mascota' : 'Su familia le busca'
+    : item.subject_kind === 'pet' ? 'Mascota encontrada' : 'Persona encontrada';
+
+/** Fecha local en formato de <input type="date">. */
+function today(): string {
+  const now = new Date();
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10);
 }
 
-function claimStatusInfo(status: ClaimStatus): { text: string; cls: string } {
-  switch (status) {
-    case 'authorized_supervised':
-      return { text: 'Autorizado para contacto supervisado', cls: 'text-emerald-700' };
-    case 'more_proof_needed':
-      return { text: 'Se requieren más pruebas', cls: 'text-amber-700' };
-    case 'rejected':
-      return { text: 'Rechazado', cls: 'text-red-700' };
-    default:
-      return { text: 'En verificación humana', cls: 'text-slate-700' };
+function CasePicture({ item, className }: { item: PublicReunificationCase; className: string }) {
+  if (item.photo_preview_url && !item.is_minor) {
+    return (
+      <img
+        src={item.photo_preview_url}
+        alt={`Foto de ${item.public_display_name}`}
+        referrerPolicy="no-referrer"
+        className={`rounded-2xl object-cover ${className}`}
+      />
+    );
   }
+  return (
+    <span className={`grid place-items-center rounded-2xl ${item.direction === 'missing' ? 'bg-[var(--task-need)]' : 'bg-[var(--task-help)]'} ${className}`}>
+      <Pictogram name={item.subject_kind === 'person' ? 'persona' : /gat[oa]|michi|felin/i.test(`${item.species_or_profile} ${item.public_display_name}`) ? 'gato' : 'mascota'} className="size-24" />
+    </span>
+  );
 }
 
-function affinityInfo(band: AffinityBand): { text: string; cls: string } {
-  if (band === 'alta') return { text: 'Coincidencia alta', cls: 'text-emerald-700' };
-  if (band === 'media') return { text: 'Coincidencia media', cls: 'text-amber-700' };
-  return { text: 'Coincidencia baja', cls: 'text-slate-600' };
+function PhotoButton({ onPick, children }: { onPick: (event: ChangeEvent<HTMLInputElement>) => void; children: ReactNode }) {
+  return (
+    <label className="inline-flex min-h-12 max-w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border-strong)] bg-[var(--surface-panel)] px-4 text-sm font-semibold text-[var(--ink-primary)] hover:bg-[var(--accent-soft)] has-focus-visible:outline-2 has-focus-visible:outline-offset-2 has-focus-visible:outline-[var(--accent)]">
+      <Camera className="size-4 shrink-0" aria-hidden="true" />
+      <span className="truncate">{children}</span>
+      <input type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" onChange={onPick} />
+    </label>
+  );
+}
+
+function CheckRow({
+  checked,
+  onChange,
+  required,
+  children,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  required?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <label className="flex min-h-11 cursor-pointer items-start gap-3 py-2 text-base leading-relaxed text-[var(--ink-primary)]">
+      <input
+        type="checkbox"
+        required={required}
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-1 size-5 shrink-0 accent-[var(--accent)]"
+      />
+      <span>{children}</span>
+    </label>
+  );
 }
 
 function formatDate(iso: string): string {
   try {
-    return new Date(iso).toLocaleString('es-EC', {
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
+    return new Date(iso).toLocaleDateString('es-EC', {
+      month: 'long',
+      day: 'numeric',
     });
   } catch {
     return iso.slice(0, 16);
@@ -148,6 +165,9 @@ function formatDate(iso: string): string {
 export default function ReunificationPhase2Deck({ activeRole }: ReunificationPhase2DeckProps) {
   const canModerate = activeRole === 'super_admin' || activeRole === 'official_media';
 
+  const [screen, setScreen] = useState<'list' | 'detail' | 'report' | 'claim'>('list');
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const firstRender = useRef(true);
   const [subTab, setSubTab] = useState<'cases' | 'matches' | 'claims'>('cases');
   const [kindFilter, setKindFilter] = useState<'all' | ReunificationKind>('all');
   const [directionFilter, setDirectionFilter] = useState<'all' | ReunificationDirection>('all');
@@ -156,7 +176,6 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
 
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [summary, setSummary] = useState<ReunificationSummary | null>(null);
   const [cases, setCases] = useState<PublicReunificationCase[]>([]);
   const [matches, setMatches] = useState<ReunificationMatchCandidate[]>([]);
   const [claims, setClaims] = useState<PublicClaimRecord[]>([]);
@@ -171,22 +190,22 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
   const [queryPhotoName, setQueryPhotoName] = useState<string | null>(null);
 
   // New report modal
-  const [formOpen, setFormOpen] = useState(false);
   const [formSubmitting, setFormSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [photoAnalyzing, setPhotoAnalyzing] = useState(false);
   const [photoTip, setPhotoTip] = useState<string | null>(null);
-  const [formKind, setFormKind] = useState<ReunificationKind>('pet');
+  const [formKind, setFormKind] = useState<ReunificationKind>('person');
   const [formDirection, setFormDirection] = useState<ReunificationDirection>('missing');
   const [formIsMinor, setFormIsMinor] = useState(false);
   const [formName, setFormName] = useState('');
   const [formAge, setFormAge] = useState('');
-  const [formProfile, setFormProfile] = useState('Perro mestizo');
+  const [formProfile, setFormProfile] = useState('');
   const [formDesc, setFormDesc] = useState('');
   const [formMarks, setFormMarks] = useState('');
   const [formClothing, setFormClothing] = useState('');
   const [formSecret, setFormSecret] = useState('');
-  const [formProvince, setFormProvince] = useState('Manabí');
+  const [formProvince, setFormProvince] = useState('');
+  const [formDate, setFormDate] = useState(today);
   const [formCanton, setFormCanton] = useState('');
   const [formZone, setFormZone] = useState('');
   const [formReporterName, setFormReporterName] = useState('');
@@ -197,7 +216,6 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
   const [formGuardianAuth, setFormGuardianAuth] = useState(false);
 
   // Anti-impersonation claim modal
-  const [claimTarget, setClaimTarget] = useState<PublicReunificationCase | null>(null);
   const [claimSubmitting, setClaimSubmitting] = useState(false);
   const [claimError, setClaimError] = useState<string | null>(null);
   const [claimRelation, setClaimRelation] = useState('Familiar directo');
@@ -223,14 +241,9 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
         setLoadError(data.error || 'No se pudieron cargar los reportes.');
         return;
       }
-      setSummary(data.summary);
       setCases(data.cases || []);
       setMatches(data.matches || []);
       setClaims(data.claims || []);
-      setSelectedCaseId((prev) => {
-        if (prev && (data.cases || []).some((c: PublicReunificationCase) => c.id === prev)) return prev;
-        return data.cases?.[0]?.id ?? null;
-      });
     } catch {
       setLoadError('No se pudo conectar con el servidor.');
     } finally {
@@ -241,6 +254,26 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Al cambiar de pantalla, el foco va a su título.
+  useEffect(() => {
+    if (firstRender.current) {
+      firstRender.current = false;
+      return;
+    }
+    window.scrollTo({ top: 0 });
+    headingRef.current?.focus({ preventScroll: true });
+  }, [screen]);
+
+  const openCase = (id: string, keepFeedback = false) => {
+    setSelectedCaseId(id);
+    setMatchSummaryText(null);
+    setMatchError(null);
+    setQueryPhotoUrl(null);
+    setQueryPhotoName(null);
+    if (!keepFeedback) setFeedback(null);
+    setScreen('detail');
+  };
 
   const selectedCase = cases.find((c) => c.id === selectedCaseId) || null;
   const selectedCaseMatches = selectedCase
@@ -318,7 +351,7 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
           is_minor: formKind === 'person' ? formIsMinor : false,
           full_name: formName,
           approximate_age: formAge,
-          species_or_profile: formProfile,
+          species_or_profile: formProfile.trim() || (formIsMinor ? 'Menor de edad' : 'Persona adulta'),
           physical_description: formDesc,
           distinctive_marks: formMarks,
           clothing_or_collar: formClothing,
@@ -326,7 +359,7 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
           province: formProvince,
           canton: formCanton,
           last_seen_zone: formZone,
-          last_seen_at: new Date().toISOString(),
+          last_seen_at: new Date(`${formDate}T12:00:00`).toISOString(),
           reporter_name: formReporterName,
           reporter_contact: formReporterContact,
           photo_data_url: formPhotoUrl,
@@ -345,7 +378,7 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
         setFormError(data.error || 'No se pudo guardar el reporte.');
         return;
       }
-      setFormOpen(false);
+      setFormDate(today());
       setFormName('');
       setFormAge('');
       setFormDesc('');
@@ -363,10 +396,10 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
       setFormGuardianAuth(false);
       setFeedback({
         type: 'ok',
-        text: `Reporte ${data.case.case_code} recibido. Queda en revisión humana y tu contacto y detalle secreto están protegidos.`,
+        text: `Reporte ${data.case.case_code} recibido. Lo revisará una persona. Tu contacto y el detalle privado no se publican.`,
       });
       await loadData();
-      setSelectedCaseId(data.case.id);
+      openCase(data.case.id, true);
     } catch {
       setFormError('No se pudo conectar con el servidor.');
     } finally {
@@ -406,11 +439,11 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
 
   const handleSubmitClaim = async (e: FormEvent) => {
     e.preventDefault();
-    if (!claimTarget) return;
+    if (!selectedCase) return;
     setClaimSubmitting(true);
     setClaimError(null);
     try {
-      const res = await fetch(`/api/v2/reunification/cases/${claimTarget.id}/claims`, {
+      const res = await fetch(`/api/v2/reunification/cases/${selectedCase.id}/claims`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -427,7 +460,6 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
         setClaimError(data.error || 'No se pudo enviar la solicitud.');
         return;
       }
-      setClaimTarget(null);
       setClaimName('');
       setClaimContact('');
       setClaimProof('');
@@ -435,6 +467,7 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
       setClaimConsent(false);
       setFeedback({ type: 'ok', text: data.message });
       setSubTab('claims');
+      setScreen('list');
       await loadData();
     } catch {
       setClaimError('Error de conexión al enviar tu solicitud.');
@@ -450,9 +483,8 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
     try {
       const res = await fetch(`/api/v2/reunification/cases/${caseId}/moderate`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           decision,
           note: 'Revisión realizada por equipo autorizado.',
         }),
@@ -473,9 +505,8 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
     try {
       const res = await fetch(`/api/v2/reunification/matches/${matchId}/review`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           decision,
           note:
             decision === 'confirm_reunion'
@@ -508,9 +539,8 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
     try {
       const res = await fetch(`/api/v2/reunification/claims/${claimId}/review`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           decision,
           note:
             decision === 'authorize_supervised'
@@ -532,983 +562,598 @@ export default function ReunificationPhase2Deck({ activeRole }: ReunificationPha
     }
   };
 
-  return (
-    <div className="space-y-6">
-      {/* Simple 3-step explainer for everyday families */}
-      <section className="grid grid-cols-1 md:grid-cols-3 gap-4">
-        <div className="surface-panel p-5 space-y-1.5">
-          <p className="text-xs font-medium text-emerald-700">01. Sube o toma una foto</p>
-          <p className="text-sm font-semibold text-slate-900">Detecta rasgos visibles</p>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            La IA ayuda a describir ropa, tatuajes, cicatrices, pelaje o collar. Los datos GPS ocultos de la foto se eliminan automáticamente.
-          </p>
-        </div>
-        <div className="surface-panel p-5 space-y-1.5">
-          <p className="text-xs font-medium text-emerald-700">02. Busca coincidencias</p>
-          <p className="text-sm font-semibold text-slate-900">Cruza reportes opuestos</p>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Compara casos extraviados con encontrados (tanto personas como mascotas) y muestra similitudes y diferencias claras.
-          </p>
-        </div>
-        <div className="surface-panel p-5 space-y-1.5">
-          <p className="text-xs font-medium text-emerald-700">03. Protege la entrega</p>
-          <p className="text-sm font-semibold text-slate-900">Evita reclamos falsos</p>
-          <p className="text-xs text-slate-600 leading-relaxed">
-            Nunca mostramos teléfonos ni direcciones exactas. Quien reclame debe demostrar un detalle privado y validar su identidad en persona (con DINAPEN si es menor).
-          </p>
-        </div>
-      </section>
+  const openForm = (direction: ReunificationDirection) => {
+    setFormDirection(direction);
+    setFormError(null);
+    setFeedback(null);
+    setScreen('report');
+  };
 
-      {/* Primary Action & Quiet Counters */}
-      <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-        <div className="flex flex-wrap items-center gap-8">
-          <div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">{summary?.active_persons ?? 0}</p>
-            <p className="text-xs text-slate-500">Personas activas</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">{summary?.active_pets ?? 0}</p>
-            <p className="text-xs text-slate-500">Mascotas activas</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">{summary?.pending_review ?? 0}</p>
-            <p className="text-xs text-slate-500">Por revisar</p>
-          </div>
-          <div>
-            <p className="text-2xl font-bold text-slate-900 tabular-nums">{summary?.pending_claims ?? 0}</p>
-            <p className="text-xs text-slate-500">Reclamos por verificar</p>
-          </div>
-        </div>
+  const backToList = (
+    <Button variant="ghost" className="-ml-3 h-11 cursor-pointer px-3" onClick={() => setScreen('list')}>
+      <ArrowLeft aria-hidden="true" />
+      Volver a los casos
+    </Button>
+  );
 
-        <button
-          type="button"
-          onClick={() => setFormOpen(true)}
-          className="nb-btn nb-btn-primary px-4 py-2.5 text-xs inline-flex items-center gap-2 cursor-pointer whitespace-nowrap shrink-0 w-fit"
-        >
-          <Plus className="w-4 h-4" />
-          Reportar persona o mascota
-        </button>
-      </section>
+  const feedbackNotice = feedback && <Notice tone={feedback.type === 'ok' ? 'ok' : 'error'}>{feedback.text}</Notice>;
+  const isPet = formKind === 'pet';
 
-      {feedback && (
-        <div
-          className={`p-3.5 rounded-lg border text-xs flex items-center justify-between gap-3 ${
-            feedback.type === 'ok'
-              ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-red-50 border-red-200 text-red-900'
-          }`}
-        >
-          <span>{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="text-xs font-medium underline cursor-pointer shrink-0"
+  if (screen === 'report') {
+    return (
+      <div className="space-y-6">
+        {backToList}
+        <form onSubmit={handleCreateCase} className="space-y-9">
+          <PageIntro
+            headingRef={headingRef}
+            title={formDirection === 'missing' ? '¿A quién buscas?' : '¿A quién encontraste?'}
+            picture={isPet ? 'mascota' : 'persona'}
           >
-            Cerrar
-          </button>
-        </div>
-      )}
-
-      {/* Sub-navigation & Filters */}
-      <section className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-100 rounded-lg w-fit">
-          {([
-            { id: 'cases', label: `Casos (${cases.length})` },
-            { id: 'matches', label: `Coincidencias (${matches.length})` },
-            { id: 'claims', label: `Reclamos seguros (${claims.length})` },
-          ] as const).map((tab) => (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => setSubTab(tab.id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                subTab === tab.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              {tab.label}
-            </button>
-          ))}
-        </div>
-
-        {subTab === 'cases' && (
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {([
-                { id: 'all', label: 'Todos' },
-                { id: 'person', label: 'Personas' },
-                { id: 'pet', label: 'Mascotas' },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setKindFilter(opt.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
-                    kindFilter === opt.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-lg">
-              {([
-                { id: 'all', label: 'Todos' },
-                { id: 'missing', label: 'Extraviados' },
-                { id: 'found', label: 'Encontrados' },
-              ] as const).map((opt) => (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setDirectionFilter(opt.id)}
-                  className={`px-2.5 py-1 text-xs font-medium rounded cursor-pointer whitespace-nowrap ${
-                    directionFilter === opt.id ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              ))}
-            </div>
-
-            <select
-              aria-label="Filtrar por provincia"
-              value={provinceFilter}
-              onChange={(e) => setProvinceFilter(e.target.value)}
-              className="nb-input w-full px-2.5 py-1.5 text-xs sm:w-auto"
-            >
-              <option value="">Todas las provincias</option>
-              {ECUADOR_PROVINCES.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-
-            <div className="relative w-full sm:w-auto">
-              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder="Buscar ropa, zona o raza..."
-                className="nb-input pl-8 pr-3 py-1.5 text-xs w-full sm:w-52"
-              />
-            </div>
-          </div>
-        )}
-      </section>
-
-      {loadError && (
-        <div className="p-4 rounded-lg border border-red-200 bg-red-50 text-xs text-red-900">
-          {loadError}
-        </div>
-      )}
-
-      {/* TAB 1: CASES */}
-      {subTab === 'cases' && (
-        <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start">
-          {/* Cases list */}
-          <div className="xl:col-span-7 surface-panel overflow-hidden">
-            <div className="px-4 py-3 border-b border-slate-200 bg-slate-50/70 flex items-center justify-between text-xs text-slate-500">
-              <span className="font-medium text-slate-700">Reportes recientes</span>
-              <span>Registros de demostración sin datos reales</span>
-            </div>
-
-            {loading ? (
-              <ListSkeleton label="Cargando reportes" className="divide-y divide-slate-100" rowClassName="space-y-1.5 px-4 py-4" />
-            ) : cases.length === 0 ? (
-              <div className="p-8 text-center text-sm text-slate-600">
-                No hay reportes con estos filtros. Prueba con otra búsqueda.
-              </div>
-            ) : (
-              <div className="divide-y divide-slate-100">
-                {cases.map((item) => {
-                  const st = caseStatusInfo(item.status);
-                  const isSelected = item.id === selectedCaseId;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      onClick={() => {
-                        setSelectedCaseId(item.id);
-                        setMatchSummaryText(null);
-                        setMatchError(null);
-                      }}
-                      className={`w-full text-left px-4 py-4 transition-colors cursor-pointer ${
-                        isSelected ? 'bg-emerald-50/60' : 'hover:bg-slate-50'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <p className="text-sm font-semibold text-slate-900">
-                          {item.public_display_name}
-                        </p>
-                        <span className={`text-xs font-medium ${st.cls}`}>{st.text}</span>
-                      </div>
-                      <p className="text-xs text-slate-500 mt-1">
-                        {item.subject_kind === 'person' ? 'Persona' : 'Mascota'} ·{' '}
-                        {item.direction === 'missing' ? 'Extraviado' : 'Encontrado'} ·{' '}
-                        {item.province} / {item.canton} · {formatDate(item.created_at)}
-                      </p>
-                      <p className="text-xs text-slate-700 mt-1.5 line-clamp-2 leading-relaxed">
-                        {item.clothing_or_collar ? `${item.clothing_or_collar} · ` : ''}
-                        {item.physical_description}
-                      </p>
-                      {item.is_minor && (
-                        <p className="text-xs text-amber-800 mt-1.5 flex items-center gap-1.5 font-medium">
-                          <EyeOff className="w-3.5 h-3.5" />
-                          Menor protegido: foto oculta y entrega solo con DINAPEN / autoridad
-                        </p>
-                      )}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          {/* Detail + AI photo match + Anti-fraud claim CTA */}
-          <aside className="xl:col-span-5 surface-panel p-5 space-y-5">
-            {!selectedCase ? (
-              <p className="text-sm text-slate-500">Selecciona un caso para ver detalles y buscar coincidencias.</p>
+            {isPet ? (
+              'Cuéntanos cómo es. Tu nombre y tu contacto no se publican.'
             ) : (
               <>
-                <div className="space-y-1.5 border-b border-slate-100 pb-4">
-                  <p className="text-xs text-slate-500 font-mono">{selectedCase.case_code}</p>
-                  <h2 className="text-lg font-bold text-slate-900">{selectedCase.public_display_name}</h2>
-                  <p className="text-xs text-slate-600">
-                    {selectedCase.species_or_profile} · {selectedCase.approximate_age} ·{' '}
-                    {selectedCase.province} / {selectedCase.canton}
-                  </p>
-                </div>
-
-                {selectedCase.photo_preview_url && !selectedCase.is_minor && (
-                  <div className="rounded-lg overflow-hidden border border-slate-200 bg-slate-100">
-                    <img
-                      src={selectedCase.photo_preview_url}
-                      alt={`Fotografía de ${selectedCase.public_display_name}`}
-                      referrerPolicy="no-referrer"
-                      className="w-full h-52 object-cover"
-                    />
-                  </div>
-                )}
-
-                <div className="space-y-3 text-xs leading-relaxed">
-                  <div>
-                    <p className="font-medium text-slate-500">Descripción física</p>
-                    <p className="text-slate-800 mt-0.5">{selectedCase.physical_description}</p>
-                  </div>
-                  {selectedCase.clothing_or_collar && (
-                    <div>
-                      <p className="font-medium text-slate-500">Ropa, collar o accesorios</p>
-                      <p className="text-slate-800 mt-0.5">{selectedCase.clothing_or_collar}</p>
-                    </div>
-                  )}
-                  {selectedCase.distinctive_marks && (
-                    <div>
-                      <p className="font-medium text-slate-500">Señas visibles (tatuajes, cicatrices, manchas)</p>
-                      <p className="text-slate-800 mt-0.5">{selectedCase.distinctive_marks}</p>
-                    </div>
-                  )}
-                  <div>
-                    <p className="font-medium text-slate-500">Zona aproximada</p>
-                    <p className="text-slate-800 mt-0.5">{selectedCase.last_seen_zone}</p>
-                  </div>
-                </div>
-
-                {/* Safeguard against false claims */}
-                <div className="rounded-lg bg-slate-50 border border-slate-200 p-3.5 text-xs text-slate-700 space-y-1">
-                  <p className="font-semibold text-slate-900 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 text-emerald-700" />
-                    Protección contra reclamos falsos
-                  </p>
-                  <p className="leading-relaxed">
-                    {selectedCase.is_minor
-                      ? 'Por seguridad de menores, no se muestran fotos ni contactos. Toda entrega requiere verificación presencial junto a DINAPEN o Policía Nacional.'
-                      : 'Los datos de contacto nunca son públicos. Este caso guarda un detalle privado que solo el familiar o dueño real puede confirmar ante un revisor humano.'}
-                  </p>
-                </div>
-
-                {/* Primary citizen CTA: anti-impersonation claim */}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setClaimTarget(selectedCase);
-                    setClaimError(null);
-                  }}
-                  className="nb-btn nb-btn-primary w-full px-4 py-2.5 text-xs inline-flex items-center justify-center gap-2 cursor-pointer"
-                >
-                  <ShieldCheck className="w-4 h-4" />
-                  {selectedCase.subject_kind === 'person'
-                    ? 'Creo que es mi familiar (verificar identidad)'
-                    : 'Creo que es mi mascota (verificar propiedad)'}
-                </button>
-
-                {/* Photo matching block */}
-                <div className="border-t border-slate-100 pt-4 space-y-3">
-                  <p className="text-xs font-semibold text-slate-900">Comparar con una foto (IA)</p>
-                  <p className="text-xs text-slate-600 leading-relaxed">
-                    Sube o toma una foto de referencia para que la IA compare ropa, tatuajes, manchas o collar contra los casos opuestos.
-                  </p>
-
-                  <div className="flex flex-wrap items-center gap-2">
-                    <label className="nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer">
-                      <Camera className="w-3.5 h-3.5" />
-                      <span>Tomar o subir foto</span>
-                      <input
-                        type="file"
-                        accept="image/jpeg,image/png,image/webp"
-                        capture="environment"
-                        className="sr-only"
-                        onChange={(e) => handlePhotoUpload(e, 'query')}
-                      />
-                    </label>
-                    {queryPhotoName && (
-                      <span className="text-xs text-slate-500 truncate max-w-[160px]">{queryPhotoName}</span>
-                    )}
-                  </div>
-
-                  <button
-                    type="button"
-                    onClick={handleRunAiMatch}
-                    disabled={matchLoading}
-                    className="nb-btn w-full px-4 py-2 text-xs inline-flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
-                  >
-                    <Sparkles className="w-3.5 h-3.5 text-emerald-700" />
-                    {matchLoading ? 'Comparando casos...' : 'Buscar posibles coincidencias'}
-                  </button>
-
-                  {matchError && <p className="text-xs text-red-700">{matchError}</p>}
-                  {matchSummaryText && (
-                    <p className="text-xs text-slate-700 bg-emerald-50 border border-emerald-200 rounded-lg p-3 leading-relaxed">
-                      {matchSummaryText}
-                    </p>
-                  )}
-
-                  {selectedCaseMatches.length > 0 && (
-                    <div className="space-y-2 pt-1">
-                      <p className="text-xs font-medium text-slate-500">
-                        Coincidencias sugeridas ({selectedCaseMatches.length})
-                      </p>
-                      {selectedCaseMatches.map((m) => (
-                        <div key={m.id} className="rounded-lg border border-slate-200 p-3 text-xs space-y-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-semibold text-slate-900">{m.candidate_display_name}</span>
-                            <span className={`font-medium ${affinityInfo(m.affinity_band).cls}`}>
-                              {affinityInfo(m.affinity_band).text}
-                            </span>
-                          </div>
-                          <p className="text-slate-600">{m.ai_rationale}</p>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* Authorized reviewer actions */}
-                {canModerate && (
-                  <div className="border-t border-slate-100 pt-4 space-y-2">
-                    <p className="text-xs font-medium text-slate-500">Acciones de revisor autorizado</p>
-                    <div className="flex flex-wrap gap-2">
-                      {selectedCase.status === 'pending_review' && (
-                        <button
-                          type="button"
-                          onClick={() => handleModerate(selectedCase.id, 'approve')}
-                          className="nb-btn nb-btn-primary px-3 py-1.5 text-xs cursor-pointer"
-                        >
-                          Aprobar y publicar
-                        </button>
-                      )}
-                      {selectedCase.status !== 'reunited' && (
-                        <button
-                          type="button"
-                          onClick={() => handleModerate(selectedCase.id, 'mark_reunited')}
-                          className="nb-btn px-3 py-1.5 text-xs cursor-pointer"
-                        >
-                          Marcar reunificado
-                        </button>
-                      )}
-                      {selectedCase.status !== 'rejected' && (
-                        <button
-                          type="button"
-                          onClick={() => handleModerate(selectedCase.id, 'reject')}
-                          className="nb-btn px-3 py-1.5 text-xs text-red-700 cursor-pointer"
-                        >
-                          Descartar
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                )}
+                Avisa primero al{' '}
+                <a href="tel:911" className="font-bold text-[var(--ink-primary)] underline underline-offset-4">
+                  911
+                </a>
+                . Este reporte ayuda a buscar, pero no reemplaza a la policía. Tu nombre y tu contacto no se publican.
               </>
             )}
-          </aside>
-        </div>
-      )}
+          </PageIntro>
 
-      {/* TAB 2: AI MATCHES */}
-      {subTab === 'matches' && (
-        <div className="surface-panel p-5 space-y-4">
-          {matches.length === 0 ? (
-            <p className="text-sm text-slate-600 py-8 text-center">
-              Aún no hay coincidencias generadas. Selecciona un caso en la pestaña Casos y presiona «Buscar posibles coincidencias».
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {matches.map((m) => (
-                <div key={m.id} className="py-4 first:pt-0 last:pb-0 space-y-2.5">
-                  <div className="flex flex-wrap items-baseline justify-between gap-2">
-                    <p className="text-sm font-semibold text-slate-900">
-                      {m.source_display_name} ↔ {m.candidate_display_name}
-                    </p>
-                    <span className={`text-xs font-medium ${affinityInfo(m.affinity_band).cls}`}>
-                      {affinityInfo(m.affinity_band).text}
-                    </span>
-                  </div>
-                  <p className="text-xs text-slate-700 leading-relaxed">{m.ai_rationale}</p>
-                  {m.verification_checklist.length > 0 && (
-                    <div className="text-xs text-slate-600 space-y-1">
-                      <p className="font-medium text-slate-800">Preguntas recomendadas antes de entregar:</p>
-                      <ul className="list-disc pl-5 space-y-0.5">
-                        {m.verification_checklist.map((q, idx) => (
-                          <li key={idx}>{q}</li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
-                  {canModerate && m.human_status === 'pending_human_review' && (
-                    <div className="flex flex-wrap gap-2 pt-1">
-                      <button
-                        type="button"
-                        onClick={() => handleReviewMatch(m.id, 'confirm_reunion')}
-                        className="nb-btn nb-btn-primary px-3 py-1.5 text-xs cursor-pointer"
-                      >
-                        Pasar a verificación presencial
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleReviewMatch(m.id, 'dismiss')}
-                        className="nb-btn px-3 py-1.5 text-xs cursor-pointer"
-                      >
-                        Descartar coincidencia
-                      </button>
-                    </div>
-                  )}
-                </div>
+          <fieldset>
+            <legend className="sr-only">¿Persona o mascota?</legend>
+            <div className="grid max-w-md grid-cols-2 gap-3">
+              {(
+                [
+                  { id: 'person', label: 'Una persona', picture: 'persona' },
+                  { id: 'pet', label: 'Una mascota', picture: 'mascota' },
+                ] as const
+              ).map((option) => (
+                <label key={option.id} className={PICTURE_OPTION}>
+                  <input
+                    type="radio"
+                    name="tipo-reporte"
+                    className="sr-only"
+                    checked={formKind === option.id}
+                    onChange={() => {
+                      setFormKind(option.id);
+                      setFormIsMinor(false);
+                      setFormProfile('');
+                    }}
+                  />
+                  <Pictogram name={option.picture} className="size-16" />
+                  {option.label}
+                </label>
               ))}
             </div>
-          )}
-        </div>
-      )}
+          </fieldset>
 
-      {/* TAB 3: ANTI-IMPERSONATION CLAIMS */}
-      {subTab === 'claims' && (
-        <div className="surface-panel p-5 space-y-4">
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-sm font-semibold text-slate-900">Solicitudes de verificación de entrega</h2>
-            <p className="text-xs text-slate-600 mt-1">
-              Los reclamos guardan la prueba privada y el contacto de forma cifrada. Ningún teléfono o dirección se libera hasta que un revisor humano confirme la identidad.
-            </p>
-          </div>
-          {claims.length === 0 ? (
-            <p className="text-sm text-slate-500 py-6 text-center">
-              Aún no hay solicitudes de entrega registradas.
-            </p>
-          ) : (
-            <div className="divide-y divide-slate-100">
-              {claims.map((clm) => {
-                const st = claimStatusInfo(clm.status);
-                return (
-                  <div key={clm.id} className="py-4 first:pt-0 last:pb-0 space-y-2">
-                    <div className="flex flex-wrap items-baseline justify-between gap-2">
-                      <p className="text-sm font-semibold text-slate-900">
-                        {clm.claim_code} · {clm.case_display_name}
-                      </p>
-                      <span className={`text-xs font-medium ${st.cls}`}>{st.text}</span>
-                    </div>
-                    <p className="text-xs text-slate-600">
-                      Vínculo declarado: {clm.relationship_type} · Prueba privada cifrada · Verificación presencial aceptada
-                      {clm.is_minor ? ' · Requiere DINAPEN / autoridad' : ''}
-                    </p>
-                    {clm.reviewer_note && (
-                      <p className="text-xs text-slate-700 bg-slate-50 border border-slate-200 rounded-md px-3 py-2">
-                        {clm.reviewer_note}
-                      </p>
-                    )}
-                    {canModerate && clm.status === 'pending_verification' && (
-                      <div className="flex flex-wrap gap-2 pt-1">
-                        <button
-                          type="button"
-                          onClick={() => handleReviewClaim(clm.id, 'authorize_supervised')}
-                          className="nb-btn nb-btn-primary px-3 py-1.5 text-xs cursor-pointer"
-                        >
-                          Autorizar encuentro supervisado
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewClaim(clm.id, 'more_proof_needed')}
-                          className="nb-btn px-3 py-1.5 text-xs cursor-pointer"
-                        >
-                          Pedir más pruebas
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleReviewClaim(clm.id, 'reject')}
-                          className="nb-btn px-3 py-1.5 text-xs text-red-700 cursor-pointer"
-                        >
-                          Rechazar
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
+          {!isPet && (
+            <div className="space-y-3">
+              <CheckRow checked={formIsMinor} onChange={setFormIsMinor}>
+                Es menor de 18 años
+              </CheckRow>
+              {formIsMinor && (
+                <div className="space-y-3 rounded-2xl bg-[var(--task-need)] p-5 text-base leading-relaxed text-[var(--ink-primary)]">
+                  <p>No publicaremos su foto ni su nombre completo. La entrega se hace solo con la autoridad presente.</p>
+                  <CheckRow required checked={formGuardianAuth} onChange={setFormGuardianAuth}>
+                    Soy su representante legal o una autoridad autorizada para reportar.
+                  </CheckRow>
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
 
-      {/* MODAL 1: REPORT PERSON OR PET (WITH PHOTO AI TRAIT EXTRACTOR) */}
-      {formOpen && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4 overflow-y-auto"
-          onClick={() => setFormOpen(false)}
-        >
-          <form
-            onSubmit={handleCreateCase}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5"
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-4">
-              <div>
-                <h2 className="text-lg font-bold text-slate-900">Reportar persona o mascota</h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Sube una foto para que la IA complete los rasgos visibles y guarda un detalle secreto para verificar la entrega.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="p-1.5 text-slate-500 hover:text-slate-900 cursor-pointer"
-                aria-label="Cerrar formulario"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="grid grid-cols-2 gap-3">
-              <div>
-                <p className="text-xs font-medium text-slate-600 mb-1.5">¿Qué reportas?</p>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormKind('pet');
-                      setFormIsMinor(false);
-                      setFormProfile('Perro mestizo');
-                    }}
-                    className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                      formKind === 'pet' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                    }`}
-                  >
-                    Mascota
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setFormKind('person');
-                      setFormProfile('Adulto');
-                    }}
-                    className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                      formKind === 'person' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                    }`}
-                  >
-                    Persona
-                  </button>
-                </div>
-              </div>
-              <div>
-                <p className="text-xs font-medium text-slate-600 mb-1.5">Situación</p>
-                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
-                  <button
-                    type="button"
-                    onClick={() => setFormDirection('missing')}
-                    className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                      formDirection === 'missing' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                    }`}
-                  >
-                    Extraviado
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setFormDirection('found')}
-                    className={`py-1.5 text-xs font-medium rounded-md cursor-pointer ${
-                      formDirection === 'found' ? 'bg-white text-slate-900 shadow-sm' : 'text-slate-600'
-                    }`}
-                  >
-                    Encontrado
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            {formKind === 'person' && (
-              <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={formIsMinor}
-                  onChange={(e) => setFormIsMinor(e.target.checked)}
-                  className="accent-emerald-700"
-                />
-                <span>Es menor de 18 años (se ocultará su foto al público y solo se publicarán iniciales)</span>
-              </label>
-            )}
-
-            {/* Photo upload + AI analyzer */}
-            <div className="rounded-lg border border-dashed border-slate-300 bg-slate-50 p-4 space-y-3">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="text-xs">
-                  <p className="font-semibold text-slate-900">Fotografía (opcional, recomendada)</p>
-                  <p className="text-slate-600">Se eliminan los datos GPS antes de subirla.</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer">
-                    <Upload className="w-3.5 h-3.5" />
-                    <span>{formPhotoName ? 'Cambiar foto' : 'Subir o tomar foto'}</span>
-                    <input
-                      type="file"
-                      accept="image/jpeg,image/png,image/webp"
-                      capture="environment"
-                      className="sr-only"
-                      onChange={(e) => handlePhotoUpload(e, 'form')}
-                    />
-                  </label>
+          <section className="space-y-5">
+            <h3 className="text-xl font-bold text-[var(--ink-primary)]">Cómo es</h3>
+            <div className="flex flex-wrap items-center gap-4">
+              {formPhotoUrl && (
+                <img src={formPhotoUrl} alt="Vista previa de la foto elegida" className="size-28 rounded-xl object-cover" />
+              )}
+              <div className="space-y-2">
+                <div className="flex flex-wrap gap-2">
+                  <PhotoButton onPick={(e) => handlePhotoUpload(e, 'form')}>
+                    {formPhotoName ? 'Cambiar foto' : 'Agregar foto'}
+                  </PhotoButton>
                   {formPhotoUrl && (
-                    <button
-                      type="button"
-                      onClick={handleAnalyzeFormPhoto}
-                      disabled={photoAnalyzing}
-                      className="nb-btn nb-btn-primary px-3 py-1.5 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" />
-                      {photoAnalyzing ? 'Analizando...' : 'Analizar con IA'}
-                    </button>
+                    <Button type="button" variant="outline" className="h-12 cursor-pointer px-4" disabled={photoAnalyzing} onClick={handleAnalyzeFormPhoto}>
+                      <Sparkles aria-hidden="true" />
+                      {photoAnalyzing ? 'Describiendo…' : 'Describir con IA'}
+                    </Button>
                   )}
                 </div>
-              </div>
-              {formPhotoUrl && (
-                <img
-                  src={formPhotoUrl}
-                  alt="Vista previa cargada"
-                  className="w-32 h-32 object-cover rounded-lg border border-slate-200"
-                />
-              )}
-              {photoTip && (
-                <p className="text-xs text-emerald-800 bg-emerald-50 border border-emerald-200 rounded-md p-2.5">
-                  Consejo de verificación: {photoTip}
+                <p className={HINT}>
+                  Opcional. Quitamos la ubicación guardada en la foto.
+                  {formPhotoUrl && ' Si usas la IA, la foto se envía a un servicio externo de Google.'}
                 </p>
-              )}
+              </div>
             </div>
+            {photoTip && <Notice tone="info">{photoTip}</Notice>}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Nombre o alias *</span>
-                <input
-                  required
-                  value={formName}
-                  onChange={(e) => setFormName(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                  placeholder={formKind === 'pet' ? 'Ej: Canela' : 'Ej: María P.'}
-                />
+            <div className="grid gap-5 sm:grid-cols-2">
+              <label className={LABEL}>
+                <span>{formDirection === 'found' ? 'Nombre, o cómo le dices si no lo sabes' : 'Nombre o apodo'}</span>
+                <input required minLength={2} maxLength={120} value={formName} onChange={(e) => setFormName(e.target.value)} className={FIELD} />
+                {!isPet && (
+                  <span className={HINT}>
+                    {formIsMinor ? 'Se publican solo sus iniciales.' : 'Es público. Puedes usar un nombre y una inicial.'}
+                  </span>
+                )}
               </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Edad aproximada</span>
-                <input
-                  value={formAge}
-                  onChange={(e) => setFormAge(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                  placeholder={formKind === 'pet' ? 'Ej: 3 años' : 'Ej: 65 años'}
-                />
+              <label className={LABEL}>
+                <span>Edad aproximada</span>
+                <input value={formAge} onChange={(e) => setFormAge(e.target.value)} className={FIELD} />
               </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Provincia *</span>
-                <select
-                  value={formProvince}
-                  onChange={(e) => setFormProvince(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                >
+              {isPet && (
+                <label className={LABEL}>
+                  <span>¿Qué animal es?</span>
+                  <input required value={formProfile} onChange={(e) => setFormProfile(e.target.value)} placeholder="Perro mestizo, gato…" className={FIELD} />
+                </label>
+              )}
+              <label className={LABEL}>
+                <span>{isPet ? 'Collar, placa o ropa' : 'Ropa y accesorios'}</span>
+                <input value={formClothing} onChange={(e) => setFormClothing(e.target.value)} className={FIELD} />
+              </label>
+              <label className={LABEL}>
+                <span>{isPet ? 'Manchas o señas visibles' : 'Tatuajes, lunares o cicatrices visibles'}</span>
+                <input value={formMarks} onChange={(e) => setFormMarks(e.target.value)} className={FIELD} />
+              </label>
+            </div>
+            <label className={LABEL}>
+              <span>Descripción</span>
+              <textarea
+                required
+                minLength={10}
+                maxLength={1000}
+                rows={3}
+                value={formDesc}
+                onChange={(e) => setFormDesc(e.target.value)}
+                placeholder={isPet ? 'Tamaño, color y pelaje' : 'Estatura, contextura y cabello'}
+                className={TEXTAREA}
+              />
+            </label>
+          </section>
+
+          <section className="space-y-5">
+            <h3 className="text-xl font-bold text-[var(--ink-primary)]">
+              {formDirection === 'missing' ? 'Dónde se le vio por última vez' : 'Dónde le encontraste'}
+            </h3>
+            <div className="grid gap-5 sm:grid-cols-2">
+              <label className={LABEL}>
+                <span>Provincia</span>
+                <select required value={formProvince} onChange={(e) => setFormProvince(e.target.value)} className={FIELD}>
+                  <option value="">Elige una provincia</option>
                   {ECUADOR_PROVINCES.map((p) => (
                     <option key={p} value={p}>{p}</option>
                   ))}
                 </select>
               </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Cantón *</span>
-                <input
-                  required
-                  value={formCanton}
-                  onChange={(e) => setFormCanton(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                  placeholder="Ej: Portoviejo"
-                />
+              <label className={LABEL}>
+                <span>Cantón</span>
+                <input required value={formCanton} onChange={(e) => setFormCanton(e.target.value)} className={FIELD} />
+              </label>
+              <label className={LABEL}>
+                <span>Barrio o lugar conocido</span>
+                <input required value={formZone} onChange={(e) => setFormZone(e.target.value)} className={FIELD} />
+                <span className={HINT}>Es público. No escribas la dirección de una casa.</span>
+              </label>
+              <label className={LABEL}>
+                <span>Fecha</span>
+                <input type="date" required max={today()} value={formDate} onChange={(e) => setFormDate(e.target.value)} className={FIELD} />
               </label>
             </div>
+          </section>
 
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-700">Zona aproximada donde se vio o encontró *</span>
-              <input
-                required
-                value={formZone}
-                onChange={(e) => setFormZone(e.target.value)}
-                className="nb-input w-full px-3 py-2"
-                placeholder="No escribas tu dirección exacta de domicilio"
-              />
-            </label>
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-700">Descripción física *</span>
-              <textarea
-                required
-                rows={2}
-                value={formDesc}
-                onChange={(e) => setFormDesc(e.target.value)}
-                className="nb-input w-full px-3 py-2"
-                placeholder="Cabello, pelaje, contextura, estatura o tamaño aproximado"
-              />
-            </label>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Ropa, collar o accesorios</span>
-                <input
-                  value={formClothing}
-                  onChange={(e) => setFormClothing(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                  placeholder="Colores y prendas visibles"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Tatuajes, cicatrices o manchas visibles</span>
-                <input
-                  value={formMarks}
-                  onChange={(e) => setFormMarks(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                  placeholder="Solo señales visibles públicas"
-                />
-              </label>
-            </div>
-
-            {/* Anti-fraud private secret */}
-            <label className="block space-y-1 text-xs bg-slate-50 border border-slate-200 rounded-lg p-3.5">
-              <span className="font-semibold text-slate-900 flex items-center gap-1.5">
-                <Lock className="w-3.5 h-3.5 text-emerald-700" />
-                Detalle secreto para evitar reclamos falsos (nunca se publica)
+          <section className="space-y-5">
+            <h3 className="text-xl font-bold text-[var(--ink-primary)]">Solo para el equipo que revisa</h3>
+            <label className={LABEL}>
+              <span>Un detalle que solo la familia sabría</span>
+              <textarea rows={2} maxLength={500} value={formSecret} onChange={(e) => setFormSecret(e.target.value)} className={TEXTAREA} />
+              <span className={HINT}>
+                {isPet ? 'Por ejemplo, el número de microchip o una seña escondida.' : 'Por ejemplo, un apodo familiar o una seña que no se ve.'}{' '}
+                Sirve para descartar reclamos falsos.
               </span>
-              <textarea
-                rows={2}
-                value={formSecret}
-                onChange={(e) => setFormSecret(e.target.value)}
-                className="nb-input w-full px-3 py-2 mt-1.5"
-                placeholder={
-                  formKind === 'pet'
-                    ? 'Ej: número de microchip, veterinaria, seña oculta en el abdomen o truco único al llamarla.'
-                    : 'Ej: lunar oculto, apodo familiar, medicamento exacto o escuela.'
-                }
-              />
             </label>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Tu nombre (privado) *</span>
-                <input
-                  required
-                  value={formReporterName}
-                  onChange={(e) => setFormReporterName(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                />
+            <div className="grid gap-5 sm:grid-cols-2">
+              <label className={LABEL}>
+                <span>Tu nombre</span>
+                <input required autoComplete="name" value={formReporterName} onChange={(e) => setFormReporterName(e.target.value)} className={FIELD} />
               </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Teléfono o correo (cifrado) *</span>
-                <input
-                  required
-                  value={formReporterContact}
-                  onChange={(e) => setFormReporterContact(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                />
+              <label className={LABEL}>
+                <span>Tu teléfono o correo</span>
+                <input required minLength={6} value={formReporterContact} onChange={(e) => setFormReporterContact(e.target.value)} className={FIELD} />
               </label>
             </div>
+            <CheckRow required checked={formConsent} onChange={setFormConsent}>
+              Autorizo usar estos datos solo para ayudar a la reunificación, según la ley de protección de datos (LOPDP).
+            </CheckRow>
+          </section>
 
-            <div className="space-y-2 text-xs text-slate-700">
-              {formKind === 'person' && formIsMinor && (
-                <label className="flex items-start gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={formGuardianAuth}
-                    onChange={(e) => setFormGuardianAuth(e.target.checked)}
-                    className="accent-emerald-700 mt-0.5"
-                  />
-                  <span>Confirmo que soy representante legal o autoridad autorizada para reportar a este menor.</span>
-                </label>
-              )}
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={formConsent}
-                  onChange={(e) => setFormConsent(e.target.checked)}
-                  className="accent-emerald-700 mt-0.5"
-                />
-                <span>Autorizo el tratamiento privado de estos datos únicamente para ayudar a la reunificación conforme a la LOPDP Ecuador.</span>
-              </label>
-            </div>
+          {formError && <Notice tone="error">{formError}</Notice>}
+          <Button type="submit" className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold" disabled={formSubmitting}>
+            {formSubmitting ? 'Enviando…' : 'Enviar reporte'}
+          </Button>
+        </form>
+      </div>
+    );
+  }
 
-            {formError && <p className="text-xs text-red-700">{formError}</p>}
-
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setFormOpen(false)}
-                className="nb-btn px-4 py-2 text-xs cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={formSubmitting}
-                className="nb-btn nb-btn-primary px-5 py-2 text-xs cursor-pointer disabled:opacity-60"
-              >
-                {formSubmitting ? 'Enviando...' : 'Enviar para revisión'}
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
-
-      {/* MODAL 2: ANTI-IMPERSONATION CLAIM REQUEST */}
-      {claimTarget && (
-        <div
-          className="fixed inset-0 z-50 bg-slate-950/55 flex items-center justify-center p-4 overflow-y-auto"
-          onClick={() => setClaimTarget(null)}
-        >
-          <form
-            onSubmit={handleSubmitClaim}
-            onClick={(e) => e.stopPropagation()}
-            className="bg-white rounded-xl border border-slate-200 shadow-xl w-full max-w-lg p-6 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-4 border-b border-slate-100 pb-3">
-              <div>
-                <h2 className="text-base font-bold text-slate-900">Solicitar verificación segura</h2>
-                <p className="text-xs text-slate-600 mt-0.5">
-                  Caso: {claimTarget.public_display_name} ({claimTarget.case_code})
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setClaimTarget(null)}
-                className="p-1 text-slate-500 hover:text-slate-900 cursor-pointer"
-                aria-label="Cerrar"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3 text-xs text-amber-900 leading-relaxed">
-              {claimTarget.is_minor
-                ? 'Importante: por tratarse de un menor de edad, ninguna entrega se hace por mensajes. Un revisor coordinará únicamente a través de DINAPEN o autoridad competente con cédula en persona.'
-                : 'No compartimos el teléfono ni la dirección de quien hizo el reporte. Describe una prueba o seña privada para que un revisor humano verifique tu vínculo.'}
-            </div>
-
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-700">Vínculo o parentesco *</span>
-              <select
-                value={claimRelation}
-                onChange={(e) => setClaimRelation(e.target.value)}
-                className="nb-input w-full px-3 py-2"
-              >
+  if (screen === 'claim' && selectedCase) {
+    return (
+      <div className="space-y-6">
+        {backToList}
+        <form onSubmit={handleSubmitClaim} className="max-w-3xl space-y-7">
+          <PageIntro headingRef={headingRef} title="Pide que verifiquen tu vínculo" picture="apoyo">
+            Sobre el caso de {selectedCase.public_display_name}.{' '}
+            {selectedCase.is_minor
+              ? 'Es menor de edad: la entrega se coordina solo con la autoridad y con documentos en persona.'
+              : 'Una persona del equipo compara lo que escribas con el detalle privado del reporte. No compartimos el contacto de quien reportó.'}
+          </PageIntro>
+          <div className="grid gap-5 sm:grid-cols-2">
+            <label className={LABEL}>
+              <span>Tu nombre completo</span>
+              <input required minLength={3} autoComplete="name" value={claimName} onChange={(e) => setClaimName(e.target.value)} className={FIELD} />
+            </label>
+            <label className={LABEL}>
+              <span>Tu teléfono o correo</span>
+              <input required minLength={6} value={claimContact} onChange={(e) => setClaimContact(e.target.value)} className={FIELD} />
+            </label>
+            <label className={LABEL}>
+              <span>Tu vínculo</span>
+              <select value={claimRelation} onChange={(e) => setClaimRelation(e.target.value)} className={FIELD}>
                 <option value="Familiar directo">Familiar directo</option>
-                <option value="Representante / tutor legal">Representante / tutor legal</option>
-                <option value="Propietario / dueño de mascota">Propietario / dueño de mascota</option>
+                <option value="Representante / tutor legal">Representante o tutor legal</option>
+                <option value="Propietario / dueño de mascota">Dueño o dueña de la mascota</option>
                 <option value="Autoridad o refugio acreditado">Autoridad o refugio acreditado</option>
               </select>
             </label>
+          </div>
+          <label className={LABEL}>
+            <span>Un detalle que solo tú sabrías</span>
+            <textarea required minLength={10} maxLength={600} rows={3} value={claimProof} onChange={(e) => setClaimProof(e.target.value)} className={TEXTAREA} />
+            <span className={HINT}>
+              {selectedCase.subject_kind === 'pet'
+                ? 'El microchip, su veterinaria o una seña escondida. No se publica.'
+                : 'Una marca que no se ve, un apodo familiar o una medicina que toma. No se publica.'}
+            </span>
+          </label>
+          <div className="space-y-2">
+            <CheckRow required checked={claimIdAgreed} onChange={setClaimIdAgreed}>
+              Acepto mostrar mi documento en persona antes de cualquier entrega.
+            </CheckRow>
+            <CheckRow required checked={claimConsent} onChange={setClaimConsent}>
+              Autorizo usar estos datos solo para verificar mi solicitud (LOPDP).
+            </CheckRow>
+          </div>
+          {claimError && <Notice tone="error">{claimError}</Notice>}
+          <Button type="submit" className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold" disabled={claimSubmitting}>
+            {claimSubmitting ? 'Enviando…' : 'Enviar solicitud'}
+          </Button>
+        </form>
+      </div>
+    );
+  }
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Tu nombre completo *</span>
-                <input
-                  required
-                  value={claimName}
-                  onChange={(e) => setClaimName(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                />
-              </label>
-              <label className="space-y-1">
-                <span className="font-medium text-slate-700">Tu teléfono o correo *</span>
-                <input
-                  required
-                  value={claimContact}
-                  onChange={(e) => setClaimContact(e.target.value)}
-                  className="nb-input w-full px-3 py-2"
-                />
-              </label>
+  if (screen === 'detail' && selectedCase) {
+    const facts = [
+      ['Cómo es', selectedCase.physical_description],
+      [selectedCase.subject_kind === 'pet' ? 'Collar o ropa' : 'Ropa y accesorios', selectedCase.clothing_or_collar],
+      ['Señas visibles', selectedCase.distinctive_marks],
+      ['Lugar aproximado', `${selectedCase.last_seen_zone}. ${selectedCase.canton}, ${selectedCase.province}`],
+      ['Fecha', formatDate(selectedCase.last_seen_at)],
+    ].filter(([, value]) => value);
+    return (
+      <div className="space-y-6">
+        {backToList}
+        {feedbackNotice}
+        <div className="grid items-start gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+          <div>
+            <CasePicture item={selectedCase} className="h-64 w-full" />
+            <p className="mt-5 text-sm font-bold text-[var(--accent-ink)]">{directionLabel(selectedCase)}</p>
+            <h2 ref={headingRef} tabIndex={-1} className={PAGE_HEADING}>
+              {selectedCase.public_display_name}
+            </h2>
+            <p className="mt-1 text-base text-[var(--ink-secondary)]">
+              {[selectedCase.species_or_profile, selectedCase.approximate_age].filter((value) => value && value !== 'Por confirmar').join(', ')}
+            </p>
+            <dl className="mt-5 space-y-4">
+              {facts.map(([label, value]) => (
+                <div key={label}>
+                  <dt className="text-sm font-semibold text-[var(--ink-secondary)]">{label}</dt>
+                  <dd className="max-w-prose text-base leading-relaxed text-[var(--ink-primary)]">{value}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-5 text-sm text-[var(--ink-secondary)]">
+              {CASE_STATUS[selectedCase.status]}. Código {selectedCase.case_code}
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            {selectedCase.status !== 'reunited' && (
+              <div className="rounded-2xl bg-[var(--task-help)] p-6 text-[var(--ink-primary)]">
+                <h3 className="text-lg font-bold">
+                  {selectedCase.subject_kind === 'person' ? '¿Es tu familiar?' : '¿Es tu mascota?'}
+                </h3>
+                <p className="mt-2 text-base leading-relaxed">
+                  {selectedCase.is_minor
+                    ? 'Es menor de edad. Toda entrega se hace en persona y con la autoridad presente.'
+                    : 'Nunca publicamos teléfonos ni direcciones. Te pediremos un detalle que solo tú sabrías.'}
+                </p>
+                <Button
+                  className="mt-4 h-12 cursor-pointer px-5 text-[0.9375rem]"
+                  onClick={() => {
+                    setClaimError(null);
+                    setClaimRelation(selectedCase.subject_kind === 'pet' ? 'Propietario / dueño de mascota' : 'Familiar directo');
+                    setScreen('claim');
+                  }}
+                >
+                  Pedir verificación
+                </Button>
+              </div>
+            )}
+
+            <div className="space-y-4 rounded-2xl bg-[var(--surface-panel)] p-6">
+              <h3 className="text-lg font-bold text-[var(--ink-primary)]">Buscar casos parecidos</h3>
+              <p className="text-base leading-relaxed text-[var(--ink-secondary)]">
+                La IA compara este reporte con los demás. Es una pista: siempre la confirma una persona.
+              </p>
+              <PhotoButton onPick={(e) => handlePhotoUpload(e, 'query')}>{queryPhotoName ?? 'Agregar una foto'}</PhotoButton>
+              <Button variant="outline" className="h-12 cursor-pointer px-4" disabled={matchLoading} onClick={handleRunAiMatch}>
+                <Sparkles aria-hidden="true" />
+                {matchLoading ? 'Comparando…' : 'Comparar'}
+              </Button>
+              <p className={HINT}>La comparación usa un servicio externo de Google.</p>
+              {matchError && <Notice tone="error">{matchError}</Notice>}
+              {matchSummaryText && (
+                <p role="status" className="text-base leading-relaxed text-[var(--ink-primary)]">{matchSummaryText}</p>
+              )}
+              {selectedCaseMatches.length > 0 && (
+                <ul className="divide-y divide-[var(--border-hairline)]">
+                  {selectedCaseMatches.map((m) => (
+                    <li key={m.id} className="py-3 text-base">
+                      <p className="font-bold text-[var(--ink-primary)]">
+                        {m.source_case_id === selectedCase.id ? m.candidate_display_name : m.source_display_name}
+                      </p>
+                      <p className="text-sm font-semibold text-[var(--ink-secondary)]">{AFFINITY[m.affinity_band]}</p>
+                      <p className="mt-1 text-[var(--ink-secondary)]">{m.ai_rationale}</p>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </div>
 
-            <label className="block space-y-1 text-xs">
-              <span className="font-medium text-slate-700">
-                Detalle privado que solo el familiar o dueño real conoce *
+            {canModerate && (
+              <div className="space-y-3 rounded-2xl bg-[var(--surface-panel)] p-6">
+                <h3 className="text-lg font-bold text-[var(--ink-primary)]">Revisión del equipo</h3>
+                <div className="flex flex-wrap gap-2">
+                  {selectedCase.status === 'pending_review' && (
+                    <Button className="h-11 cursor-pointer px-4" onClick={() => handleModerate(selectedCase.id, 'approve')}>
+                      Aprobar
+                    </Button>
+                  )}
+                  {selectedCase.status !== 'reunited' && (
+                    <Button variant="outline" className="h-11 cursor-pointer px-4" onClick={() => handleModerate(selectedCase.id, 'mark_reunited')}>
+                      Marcar como reunidos
+                    </Button>
+                  )}
+                  {selectedCase.status !== 'rejected' && (
+                    <Button variant="ghost" className="h-11 cursor-pointer px-4" onClick={() => handleModerate(selectedCase.id, 'reject')}>
+                      Descartar
+                    </Button>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-10">
+      <PageIntro title="Personas y mascotas" headingRef={headingRef}>
+        Aquí se cruzan los reportes de quienes buscan y de quienes encontraron. Cada caso lo revisa una persona.
+      </PageIntro>
+
+      {feedbackNotice}
+
+      <ul className="grid gap-3 sm:grid-cols-2 sm:gap-4">
+        {(
+          [
+            { direction: 'missing', title: 'Busco a alguien', text: 'A un familiar o a mi mascota', picture: 'lupa', tone: 'bg-[var(--task-need)]' },
+            { direction: 'found', title: 'Encontré a alguien', text: 'A una persona o a un animal perdido', picture: 'apoyo', tone: 'bg-[var(--task-help)]' },
+          ] as const
+        ).map((task) => (
+          <li key={task.direction}>
+            <button
+              type="button"
+              onClick={() => openForm(task.direction)}
+              className={`group flex h-full w-full cursor-pointer items-center gap-5 rounded-2xl p-5 text-left text-[var(--ink-primary)] sm:p-7 ${task.tone}`}
+            >
+              <Pictogram name={task.picture} className="size-20 shrink-0 sm:size-24" />
+              <span>
+                <span className="block text-xl font-extrabold leading-tight group-hover:underline group-hover:underline-offset-4 sm:text-2xl">
+                  {task.title}
+                </span>
+                <span className="mt-1 block text-base leading-snug">{task.text}</span>
               </span>
-              <textarea
-                required
-                rows={3}
-                value={claimProof}
-                onChange={(e) => setClaimProof(e.target.value)}
-                className="nb-input w-full px-3 py-2"
-                placeholder={
-                  claimTarget.subject_kind === 'pet'
-                    ? 'Número de microchip, veterinaria, seña oculta o marca en la placa...'
-                    : 'Marca de nacimiento no pública, apodo familiar, medicamento, escuela o referencia de foto previa...'
-                }
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      {(canModerate || claims.length > 0) && (
+        <PillTabs
+          label="Casos y solicitudes"
+          active={subTab}
+          onSelect={setSubTab}
+          tabs={[
+            { id: 'cases', label: 'Casos' },
+            { id: 'claims', label: `Solicitudes (${claims.length})` },
+            ...(canModerate ? [{ id: 'matches' as const, label: `Parecidos por revisar (${matches.length})` }] : []),
+          ]}
+        />
+      )}
+
+      {loadError && <Notice tone="error">{loadError}</Notice>}
+
+      {subTab === 'cases' && (
+        <section aria-labelledby="casos-titulo" className="space-y-5">
+          <h3 id="casos-titulo" className="text-2xl font-extrabold tracking-tight text-[var(--ink-primary)]">
+            Casos abiertos
+          </h3>
+          {cases.some((item) => item.is_synthetic_demo) && (
+            <p className="text-base text-[var(--ink-secondary)]">
+              Los casos marcados como «Ejemplo» no son reales. Muestran cómo se verá esta sección.
+            </p>
+          )}
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            <select aria-label="Persona o mascota" value={kindFilter} onChange={(e) => setKindFilter(e.target.value as typeof kindFilter)} className={FIELD}>
+              <option value="all">Personas y mascotas</option>
+              <option value="person">Personas</option>
+              <option value="pet">Mascotas</option>
+            </select>
+            <select
+              aria-label="Buscados o encontrados"
+              value={directionFilter}
+              onChange={(e) => setDirectionFilter(e.target.value as typeof directionFilter)}
+              className={FIELD}
+            >
+              <option value="all">Buscados y encontrados</option>
+              <option value="missing">Los están buscando</option>
+              <option value="found">Los encontraron</option>
+            </select>
+            <select aria-label="Provincia" value={provinceFilter} onChange={(e) => setProvinceFilter(e.target.value)} className={FIELD}>
+              <option value="">Todas las provincias</option>
+              {ECUADOR_PROVINCES.map((p) => (
+                <option key={p} value={p}>{p}</option>
+              ))}
+            </select>
+            <label className="relative block">
+              <span className="sr-only">Buscar por ropa, lugar o raza</span>
+              <Search className="pointer-events-none absolute left-3.5 top-1/2 size-5 -translate-y-1/2 text-[var(--accent)]" aria-hidden="true" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Ropa, lugar o raza"
+                className={`${FIELD} pl-11`}
               />
             </label>
+          </div>
 
-            <div className="space-y-2 text-xs text-slate-700">
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={claimIdAgreed}
-                  onChange={(e) => setClaimIdAgreed(e.target.checked)}
-                  className="accent-emerald-700 mt-0.5"
-                />
-                <span>Acepto presentar mi documento de identidad en persona (y respaldo legal si corresponde) antes de cualquier entrega.</span>
-              </label>
-              <label className="flex items-start gap-2 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={claimConsent}
-                  onChange={(e) => setClaimConsent(e.target.checked)}
-                  className="accent-emerald-700 mt-0.5"
-                />
-                <span>Autorizo el uso confidencial de esta información solo para verificar mi solicitud (LOPDP Ecuador).</span>
-              </label>
-            </div>
+          {loading && cases.length === 0 ? (
+            <ListSkeleton label="Cargando casos" className="cq-grid-cards" rowClassName="rounded-2xl bg-[var(--surface-panel)] p-5 space-y-3" />
+          ) : cases.length === 0 && !loadError ? (
+            <p role="status" className="text-base text-[var(--ink-secondary)]">No hay casos con esa búsqueda.</p>
+          ) : (
+            <ul className="cq-grid-cards">
+              {cases.map((item) => (
+                <li key={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => openCase(item.id)}
+                    className="flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl bg-[var(--surface-panel)] text-left hover:bg-[var(--accent-soft)]"
+                  >
+                    <CasePicture item={item} className="h-36 w-full" />
+                    <span className="flex flex-1 flex-col p-5">
+                      <span className="flex items-baseline justify-between gap-3 text-sm font-bold text-[var(--accent-ink)]">
+                        {directionLabel(item)}
+                        {item.is_synthetic_demo && <span className="text-[var(--alert-orange)]">Ejemplo</span>}
+                      </span>
+                      <span className="mt-1 text-lg font-bold leading-snug text-[var(--ink-primary)]">{item.public_display_name}</span>
+                      <span className="mt-1 text-sm text-[var(--ink-secondary)]">
+                        {item.canton}, {item.province}. {formatDate(item.last_seen_at)}
+                      </span>
+                      <span className="mt-2 line-clamp-2 text-sm leading-relaxed text-[var(--ink-primary)]">
+                        {item.clothing_or_collar || item.physical_description}
+                      </span>
+                      <span className="mt-auto pt-3 text-sm font-semibold text-[var(--ink-secondary)]">{CASE_STATUS[item.status]}</span>
+                    </span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
-            {claimError && <p className="text-xs text-red-700">{claimError}</p>}
+      {subTab === 'matches' && canModerate && (
+        <section className="space-y-4">
+          {matches.length === 0 ? (
+            <p className="text-base text-[var(--ink-secondary)]">No hay casos parecidos por revisar.</p>
+          ) : (
+            <ul className="divide-y divide-[var(--border-hairline)] rounded-2xl bg-[var(--surface-panel)] px-5">
+              {matches.map((m) => (
+                <li key={m.id} className="space-y-2 py-5">
+                  <h3 className="text-base font-bold text-[var(--ink-primary)]">
+                    {m.source_display_name} y {m.candidate_display_name}
+                  </h3>
+                  <p className="text-sm font-semibold text-[var(--ink-secondary)]">{AFFINITY[m.affinity_band]}</p>
+                  <p className="max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">{m.ai_rationale}</p>
+                  {m.verification_checklist.length > 0 && (
+                    <ul className="list-disc space-y-1 pl-5 text-base text-[var(--ink-secondary)]">
+                      {m.verification_checklist.map((q) => (
+                        <li key={q}>{q}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {m.human_status === 'pending_human_review' && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button className="h-11 cursor-pointer px-4" onClick={() => handleReviewMatch(m.id, 'confirm_reunion')}>
+                        Pasar a verificación en persona
+                      </Button>
+                      <Button variant="outline" className="h-11 cursor-pointer px-4" onClick={() => handleReviewMatch(m.id, 'dismiss')}>
+                        Descartar
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button
-                type="button"
-                onClick={() => setClaimTarget(null)}
-                className="nb-btn px-4 py-2 text-xs cursor-pointer"
-              >
-                Cancelar
-              </button>
-              <button
-                type="submit"
-                disabled={claimSubmitting}
-                className="nb-btn nb-btn-primary px-4 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
-              >
-                <CheckCircle2 className="w-3.5 h-3.5" />
-                {claimSubmitting ? 'Enviando...' : 'Enviar solicitud segura'}
-              </button>
-            </div>
-          </form>
-        </div>
+      {subTab === 'claims' && (
+        <section className="space-y-4">
+          <p className="max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">
+            Busca el código de tu solicitud para ver cómo va. No mostramos quién la hizo ni sus pruebas.
+          </p>
+          {claims.length === 0 ? (
+            <p className="text-base text-[var(--ink-secondary)]">Todavía no hay solicitudes.</p>
+          ) : (
+            <ul className="divide-y divide-[var(--border-hairline)] rounded-2xl bg-[var(--surface-panel)] px-5">
+              {claims.map((clm) => (
+                <li key={clm.id} className="space-y-2 py-5">
+                  <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                    <h3 className="text-base font-bold text-[var(--ink-primary)]">{clm.claim_code}</h3>
+                    <p className="text-sm font-semibold text-[var(--ink-primary)]">{CLAIM_STATUS[clm.status]}</p>
+                  </div>
+                  <p className="text-base text-[var(--ink-secondary)]">Sobre {clm.case_display_name}</p>
+                  {clm.reviewer_note && <p className="max-w-prose text-base text-[var(--ink-primary)]">{clm.reviewer_note}</p>}
+                  {canModerate && clm.status === 'pending_verification' && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button className="h-11 cursor-pointer px-4" onClick={() => handleReviewClaim(clm.id, 'authorize_supervised')}>
+                        Autorizar encuentro supervisado
+                      </Button>
+                      <Button variant="outline" className="h-11 cursor-pointer px-4" onClick={() => handleReviewClaim(clm.id, 'more_proof_needed')}>
+                        Pedir más pruebas
+                      </Button>
+                      <Button variant="ghost" className="h-11 cursor-pointer px-4" onClick={() => handleReviewClaim(clm.id, 'reject')}>
+                        Rechazar
+                      </Button>
+                    </div>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
       )}
     </div>
   );

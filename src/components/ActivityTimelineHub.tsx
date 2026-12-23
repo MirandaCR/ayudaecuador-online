@@ -1,19 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import {
-  AlertTriangle,
-  Building2,
-  CalendarClock,
-  CheckCircle2,
-  Clock,
-  ExternalLink,
-  Filter,
-  MapPin,
-  Phone,
-  Route,
-  Search,
-  ShieldAlert,
-} from 'lucide-react';
+import { CalendarClock, ExternalLink, Search } from 'lucide-react';
+import { CHIP, FIELD } from '../lib/formStyles';
+import Pictogram, { type PictogramName } from './illustrations/Pictogram';
 import ListSkeleton from './shell/ListSkeleton';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
 
 interface TimelineItem {
   id: string;
@@ -60,14 +51,14 @@ interface TimelineResponse {
   items: TimelineItem[];
 }
 
-const CATEGORY_META: Record<TimelineItem['category'], { label: string; colorClass: string }> = {
-  acopio: { label: 'Acopio', colorClass: 'text-emerald-700 dark:text-emerald-300' },
-  albergue: { label: 'Albergue', colorClass: 'text-sky-700 dark:text-sky-300' },
-  necesidad: { label: 'Necesidad', colorClass: 'text-amber-700 dark:text-amber-300' },
-  organizacion: { label: 'Organización', colorClass: 'text-indigo-700 dark:text-indigo-300' },
-  alerta: { label: 'Alerta', colorClass: 'text-rose-700 dark:text-rose-300' },
-  via: { label: 'Vía', colorClass: 'text-orange-700 dark:text-orange-300' },
-  actividad_voluntaria: { label: 'Voluntariado', colorClass: 'text-teal-700 dark:text-teal-300' },
+const CATEGORY_META: Record<TimelineItem['category'], { label: string; picture: PictogramName }> = {
+  acopio: { label: 'Acopio', picture: 'donacion' },
+  albergue: { label: 'Albergue', picture: 'apoyo' },
+  necesidad: { label: 'Necesidad', picture: 'agua' },
+  organizacion: { label: 'Organización', picture: 'apoyo' },
+  alerta: { label: 'Alerta', picture: 'megafono' },
+  via: { label: 'Vía', picture: 'via' },
+  actividad_voluntaria: { label: 'Voluntariado', picture: 'camioneta' },
 };
 
 function formatDayHeading(iso: string): string {
@@ -171,107 +162,34 @@ export function ActivityTimelineHub() {
 
   return (
     <section className="space-y-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between border-b border-[var(--border-hairline)] pb-4">
-        <div className="space-y-1">
-          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]">
-            Línea de tiempo operativa (UTC-5)
-          </h2>
-          <p className="text-sm text-[var(--ink-secondary)] max-w-2xl">
-            Registro cronológico de alertas, vías, acopios, necesidades y bitácoras voluntarias. Los contactos operativos publicados por centros se muestran sin registro; los casos de Fase 2 y cuentas bancarias quedan aislados.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-3 text-xs text-[var(--ink-muted)] tabular-nums">
-          <span>Corte: {data?.summary?.corte_utc5 || '2026-12-22 09:30 UTC-5'}</span>
-          <a
-            href="/api/v1/public/offline-pack.lnd"
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 font-medium text-[var(--accent)] hover:underline whitespace-nowrap"
-          >
-            Exportar .lnd 1.1 <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-      </div>
+      <PageIntro title="Qué ha pasado, día por día" picture="monitoreo">
+        Alertas, vías, centros y necesidades en orden de llegada.
+        {data?.summary?.corte_utc5 && ` Datos hasta: ${data.summary.corte_utc5}.`}
+      </PageIntro>
 
-      {data?.summary && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Eventos públicos</p>
-            <p className="mt-1 text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">{data.count}</p>
-            <p className="text-xs text-[var(--ink-secondary)]">{data.summary.provincias} provincias con reporte</p>
-          </div>
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Acopios y albergues</p>
-            <p className="mt-1 text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">{data.summary.acopios_y_albergues}</p>
-            <p className="text-xs text-[var(--ink-secondary)]">Contacto público cuando existe</p>
-          </div>
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Alertas y vías</p>
-            <p className="mt-1 text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">{data.summary.alertas_y_vias}</p>
-            <p className="text-xs text-[var(--ink-secondary)]">Sincronizadas con panel vial</p>
-          </div>
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
-            <p className="text-[11px] font-medium uppercase tracking-wide text-[var(--ink-muted)]">Por confirmar</p>
-            <p className="mt-1 text-2xl font-semibold text-[var(--ink-primary)] tabular-nums">{data.summary.por_confirmar}</p>
-            <p className="text-xs text-[var(--ink-secondary)]">{data.summary.casos_protegidos_fase_2} casos Fase 2 aislados</p>
-          </div>
-        </div>
-      )}
-
-      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-3.5">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2.5 items-center">
-          <div className="relative lg:col-span-5">
-            <Search className="w-4 h-4 text-[var(--ink-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Buscar por ciudad, vía, centro, fuente o ID (ej. v-03, Manta)..."
-              className="w-full min-h-[42px] pl-9 pr-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
-            />
-          </div>
-          <div className="lg:col-span-3">
-            <select
-              value={province}
-              onChange={(e) => setProvince(e.target.value)}
-              aria-label="Filtrar por provincia"
-              className="w-full min-h-[42px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
-            >
-              <option value="">Todas las provincias</option>
-              {provinces.map((p) => (
-                <option key={p} value={p}>{p}</option>
-              ))}
-            </select>
-          </div>
-          <div className="lg:col-span-2">
-            <select
-              value={category}
-              onChange={(e) => setCategory(e.target.value)}
-              aria-label="Filtrar por categoría"
-              className="w-full min-h-[42px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
-            >
-              <option value="">Todo tipo</option>
-              {Object.entries(CATEGORY_META).map(([k, v]) => (
-                <option key={k} value={k}>{v.label}</option>
-              ))}
-            </select>
-          </div>
-          <div className="lg:col-span-2 flex items-center">
-            <button
-              type="button"
-              onClick={() => setOnlyVerify((v) => !v)}
-              className={`w-full min-h-[42px] px-3 rounded-lg border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                onlyVerify
-                  ? 'border-[var(--accent)] bg-[var(--accent-soft)] text-[var(--accent-ink)]'
-                  : 'border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-[var(--ink-secondary)] hover:bg-[var(--surface-subtle)]'
-              }`}
-            >
-              <Filter className="w-3.5 h-3.5" />
-              Por confirmar
-            </button>
-          </div>
-        </div>
+      <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.6fr)_1fr_1fr]">
+        <label className="relative block sm:col-span-2 lg:col-span-1">
+          <span className="sr-only">Buscar en la línea de tiempo</span>
+          <Search className="pointer-events-none absolute left-3.5 top-1/2 size-5 -translate-y-1/2 text-[var(--accent)]" aria-hidden="true" />
+          <input type="search" value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Ciudad, vía o centro" className={`${FIELD} pl-11`} />
+        </label>
+        <select value={province} onChange={(e) => setProvince(e.target.value)} aria-label="Provincia" className={FIELD}>
+          <option value="">Todas las provincias</option>
+          {provinces.map((p) => (
+            <option key={p} value={p}>{p}</option>
+          ))}
+        </select>
+        <select value={category} onChange={(e) => setCategory(e.target.value)} aria-label="Tipo" className={FIELD}>
+          <option value="">Todo tipo</option>
+          {Object.entries(CATEGORY_META).map(([k, v]) => (
+            <option key={k} value={k}>{v.label}</option>
+          ))}
+        </select>
       </div>
+      <label className={CHIP}>
+        <input type="checkbox" className="sr-only" checked={onlyVerify} onChange={(e) => setOnlyVerify(e.target.checked)} />
+        Ver solo lo que falta confirmar
+      </label>
 
       {loading && groupedByDay.length === 0 && (
         <ListSkeleton
@@ -282,15 +200,11 @@ export function ActivityTimelineHub() {
         />
       )}
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-4 text-sm text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
 
       {!loading && !error && groupedByDay.length === 0 && (
-        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-8 text-center text-sm text-[var(--ink-secondary)]">
-          No hay registros que coincidan con los filtros seleccionados.
+        <div className="text-base text-[var(--ink-secondary)]">
+          No hay nada con esa búsqueda.
         </div>
       )}
 
@@ -298,7 +212,7 @@ export function ActivityTimelineHub() {
         {groupedByDay.map(([dayKey, group]) => (
           <div key={dayKey} className="space-y-3">
             <div className="flex items-center justify-between border-b border-[var(--border-hairline)] pb-2">
-              <h3 className="inline-flex items-center gap-2 text-sm font-semibold text-[var(--ink-primary)]">
+              <h3 className="inline-flex items-center gap-2 text-lg font-bold text-[var(--ink-primary)]">
                 <CalendarClock className="w-4 h-4 text-[var(--accent)]" />
                 <span className="inline-block first-letter:uppercase">{group.heading}</span>
               </h3>
@@ -316,94 +230,48 @@ export function ActivityTimelineHub() {
                       aria-hidden="true"
                       className="absolute -left-[13px] sm:-left-[19px] top-4 h-2.5 w-2.5 rounded-full border-2 border-[var(--surface-canvas)] bg-[var(--accent)]"
                     />
-                    <article className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 space-y-2.5">
-                      <div className="flex flex-wrap items-baseline justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-                          <span className="text-xs font-mono text-[var(--ink-muted)] tabular-nums">
-                            {formatHourUtc5(item.published_at)}
-                          </span>
-                          <span className={`text-xs font-semibold ${cat.colorClass}`}>
-                            {cat.label}
-                          </span>
-                          <span className="text-[11px] font-mono text-[var(--ink-muted)]">{item.id}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 text-xs">
-                          {item.needs_verification ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-amber-700 dark:text-amber-300">
-                              <AlertTriangle className="w-3.5 h-3.5" />
-                              Verificar dato
-                            </span>
-                          ) : item.verification_status === 'verificado_oficial' ? (
-                            <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-300">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              Fuente oficial
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
-                              Reportado por medio
-                            </span>
+                      <article className="flex gap-4 rounded-2xl bg-[var(--surface-panel)] p-5">
+                        <Pictogram name={cat.picture} className="hidden size-14 shrink-0 sm:block" />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-sm text-[var(--ink-secondary)]">
+                            <time dateTime={item.published_at} className="tabular-nums">{formatHourUtc5(item.published_at)}</time>{' '}
+                            <strong className="text-[var(--ink-primary)]">{cat.label}</strong>.{' '}
+                            {item.needs_verification
+                              ? <strong className="text-[var(--alert-orange)]">Falta confirmar</strong>
+                              : item.verification_status === 'verificado_oficial'
+                                ? <strong className="text-[var(--accent-ink)]">Fuente oficial</strong>
+                                : 'Reportado por un medio'}
+                          </p>
+                          <h4 className="mt-1 text-lg font-bold leading-snug text-[var(--ink-primary)]">{item.title}</h4>
+                          <p className="mt-0.5 text-sm text-[var(--ink-secondary)]">
+                            {item.city}, {item.province}
+                            {item.address_or_ref ? `. ${item.address_or_ref}` : ''}
+                          </p>
+                          <p className="mt-2 max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">{item.summary}</p>
+                          {[item.items_or_capacity, item.operating_hours, item.public_contact && `Contacto: ${item.public_contact}`, item.alternate_route && `Ruta alterna: ${item.alternate_route}`]
+                            .filter(Boolean)
+                            .map((line) => (
+                              <p key={line} className="mt-1 text-base font-medium text-[var(--ink-primary)]">{line}</p>
+                            ))}
+                          {item.verification_note && (
+                            <p className="mt-2 max-w-prose text-sm font-semibold leading-relaxed text-[var(--alert-orange)]">{item.verification_note}</p>
                           )}
+                          <p className="mt-2 flex flex-wrap items-center gap-x-4 text-sm text-[var(--ink-secondary)]">
+                            Fuente: {item.source_name}
+                            {item.source_uri && (
+                              <a
+                                href={item.source_uri}
+                                target="_blank"
+                                rel="noreferrer"
+                                aria-label={`Ver publicación: ${item.title}`}
+                                className="inline-flex min-h-11 items-center gap-1.5 font-semibold text-[var(--accent-ink)] underline underline-offset-4"
+                              >
+                                Ver publicación
+                                <ExternalLink className="size-3.5" aria-hidden="true" />
+                              </a>
+                            )}
+                          </p>
                         </div>
-                      </div>
-
-                      <div>
-                        <h4 className="text-base font-semibold text-[var(--ink-primary)]">{item.title}</h4>
-                        <p className="mt-1 text-sm text-[var(--ink-secondary)] leading-relaxed">{item.summary}</p>
-                      </div>
-
-                      <div className="flex flex-wrap gap-x-5 gap-y-1.5 text-xs text-[var(--ink-secondary)]">
-                        <span className="inline-flex items-center gap-1.5">
-                          <MapPin className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                          {item.province} · {item.city}
-                          {item.address_or_ref ? ` — ${item.address_or_ref}` : ''}
-                        </span>
-                        {item.operating_hours && (
-                          <span className="inline-flex items-center gap-1.5">
-                            <Clock className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                            {item.operating_hours}
-                          </span>
-                        )}
-                        {item.public_contact && (
-                          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
-                            <Phone className="w-3.5 h-3.5 text-[var(--accent)]" />
-                            Contacto público: {item.public_contact}
-                          </span>
-                        )}
-                        {item.items_or_capacity && (
-                          <span className="inline-flex items-center gap-1.5">
-                            <Building2 className="w-3.5 h-3.5 text-[var(--ink-muted)]" />
-                            {item.items_or_capacity}
-                          </span>
-                        )}
-                      </div>
-
-                      {item.alternate_route && (
-                        <p className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)]">
-                          <Route className="w-3.5 h-3.5" />
-                          Ruta alterna reportada: {item.alternate_route}
-                        </p>
-                      )}
-
-                      {item.verification_note && (
-                        <p className="inline-flex items-start gap-1.5 text-xs text-amber-800 dark:text-amber-200 bg-amber-500/10 rounded-lg px-2.5 py-1.5">
-                          <ShieldAlert className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                          <span>{item.verification_note}</span>
-                        </p>
-                      )}
-
-                      <div className="pt-1 flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--ink-muted)] border-t border-[var(--border-hairline)]/60">
-                        <span>Fuente: {item.source_name}</span>
-                        {item.source_uri && (
-                          <a
-                            href={item.source_uri}
-                            target="_blank"
-                            rel="noreferrer"
-                            className="inline-flex items-center gap-1 text-[var(--accent)] hover:underline whitespace-nowrap"
-                          >
-                            Ver publicación original <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
-                      </div>
                     </article>
                   </li>
                 );

@@ -523,6 +523,11 @@ html[data-motion="reduced"] *::after {
     background-color: #ffffff;
     color: #0f172a;
   }
+
+  /* Con una etiqueta QR en pantalla se imprime solo la etiqueta. */
+  body:has([data-print-label]) :not([data-print-label], [data-print-label] *, :has([data-print-label])) {
+    display: none !important;
+  }
 }
 
 /*
@@ -624,6 +629,26 @@ html[data-theme="dark"] {
   --alert-orange-soft: #f6e7cb;
   --alert-orange-map: #ecd3a0;
   --map-land: #ddd5c4;
+  /* Fondos de las tres tareas de la portada. */
+  --task-need: #f3cdbf;
+  --task-help: #cfe2d6;
+  --task-inform: #c9e0e9;
+  /* Agua: gráficos de mar, lluvia y ríos. --heat-max limita el color de fondo para que el número siempre se lea. */
+  --water: #1f6a86;
+  --heat-max: 66%;
+  /* Paisaje ilustrado de la portada. --scene-ink es el texto que va sobre el cielo. */
+  --scene-ink: #17302b;
+  --scene-sky: #bcd9dc;
+  --scene-horizon: #f3e6c8;
+  --scene-cloud: #fffdf9;
+  --scene-rain: #4d8ea3;
+  --scene-mountain: #93aeb0;
+  --scene-mountain-shade: #7b989c;
+  --scene-hill-far: #86ad97;
+  --scene-hill: #5d8d77;
+  --scene-palm: #2f5d4f;
+  --scene-water: #5fa3b5;
+  --scene-water-deep: #1f6a86;
 }
 
 html[data-theme="sepia"] {
@@ -644,6 +669,23 @@ html[data-theme="dark"] {
   --alert-orange-soft: #352a17;
   --alert-orange-map: #5f4820;
   --map-land: #323a33;
+  --task-need: #53281d;
+  --task-help: #24463a;
+  --task-inform: #1d4354;
+  --water: #6fb4cf;
+  --heat-max: 48%;
+  --scene-ink: #f1ede3;
+  --scene-sky: #14262f;
+  --scene-horizon: #2b4247;
+  --scene-cloud: #8fa3a6;
+  --scene-rain: #7fb3c4;
+  --scene-mountain: #3c5358;
+  --scene-mountain-shade: #2f4449;
+  --scene-hill-far: #25453a;
+  --scene-hill: #1c362d;
+  --scene-palm: #3f7363;
+  --scene-water: #245368;
+  --scene-water-deep: #163644;
 }
 
 html[data-contrast="high"]:not(.dark) {

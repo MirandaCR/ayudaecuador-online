@@ -11,6 +11,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
+import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
 
 type FedTab = 'topology' | 'deltas' | 'triage' | 'edge' | 'custody';
@@ -191,7 +192,7 @@ export function FederatedOpsHub({ actorRole }: { actorRole: TacticalRoleId }) {
     try {
       const res = await fetch('/api/v1/federated/deltas/sync', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           events: [
             {
@@ -205,7 +206,6 @@ export function FederatedOpsHub({ actorRole }: { actorRole: TacticalRoleId }) {
               prev_state: 'in_transit',
               next_state: deltaNextState,
               actor_did: `did:key:role-${actorRole}`,
-              actor_role: actorRole,
               human_signed: deltaHumanSigned,
               reason: 'Prueba operativa de contrato delta HLC',
               payload_hash: 'sha256-contrato',
@@ -300,12 +300,11 @@ export function FederatedOpsHub({ actorRole }: { actorRole: TacticalRoleId }) {
     try {
       const res = await fetch('/api/v1/federated/custody/create', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           cargo_summary: cargoSummary,
           origin_center: originCenter,
           destination_center: destCenter,
-          actor_role: actorRole,
         }),
       });
       const data = await res.json();
@@ -326,10 +325,9 @@ export function FederatedOpsHub({ actorRole }: { actorRole: TacticalRoleId }) {
     try {
       const res = await fetch(`/api/v1/federated/custody/${encodeURIComponent(lotId)}/transition`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
           next_status: nextStatus,
-          actor_role: actorRole,
           location_label: nextStatus === 'delivered_verified' ? destCenter : originCenter,
           note: `Verificación física: ${nextStatus}`,
         }),

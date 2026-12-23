@@ -1,5 +1,4 @@
 import {
-  Activity,
   AlertTriangle,
   BookOpen,
   CalendarClock,
@@ -10,17 +9,24 @@ import {
   HeartHandshake,
   House,
   KeyRound,
+  Landmark,
   LayoutDashboard,
+  Lock,
+  Map,
   MapPin,
   Megaphone,
   Network,
+  Newspaper,
   QrCode,
   ShieldCheck,
   Users,
+  Waves,
+  type LucideIcon,
 } from 'lucide-react';
 
 export type WorkspaceView =
   | 'home'
+  | 'live'
   | 'overview'
   | 'intake'
   | 'timeline'
@@ -38,63 +44,99 @@ export type WorkspaceView =
   | 'stack'
   | 'api';
 
+/** La vista `infra` reúne tres pantallas que viven en secciones distintas del menú. */
+export type InfraTab = 'roads' | 'news' | 'governance';
+
 export interface NavItem {
-  id: WorkspaceView;
+  key: string;
+  view: WorkspaceView;
+  infraTab?: InfraTab;
   label: string;
-  icon: typeof Activity;
+  icon: LucideIcon;
 }
 
-export interface NavGroup {
-  id: string;
+export interface NavSection {
+  id: 'home' | 'help' | 'map' | 'live' | 'team';
   label: string;
-  /** Los grupos técnicos empiezan plegados para no competir con las tareas de emergencia. */
-  collapsible?: boolean;
+  /** Nombre corto para la barra inferior del teléfono. */
+  shortLabel: string;
+  icon: LucideIcon;
+  /** La primera entrada es la que se abre al tocar la puerta. */
   items: NavItem[];
 }
 
-export const NAV_GROUPS: NavGroup[] = [
+/** Las cuatro puertas públicas, ordenadas por lo que la persona vino a hacer. */
+export const NAV_DOORS: NavSection[] = [
+  {
+    id: 'home',
+    label: 'Inicio',
+    shortLabel: 'Inicio',
+    icon: House,
+    items: [{ key: 'home', view: 'home', label: 'Inicio', icon: House }],
+  },
   {
     id: 'help',
-    label: 'Ayuda',
+    label: 'Quiero ayudar',
+    shortLabel: 'Ayudar',
+    icon: HandHeart,
     items: [
-      { id: 'home', label: 'Inicio', icon: House },
-      { id: 'centers', label: 'Centros y mapa', icon: MapPin },
-      { id: 'infra', label: 'Vías y alertas', icon: AlertTriangle },
-      { id: 'intake', label: 'Reportar', icon: Megaphone },
-      { id: 'donate', label: 'Donar', icon: HandHeart },
-      { id: 'volunteers', label: 'Voluntarios', icon: Users },
+      { key: 'donate', view: 'donate', label: 'Donar', icon: HandHeart },
+      { key: 'volunteers', view: 'volunteers', label: 'Voluntarios', icon: Users },
     ],
   },
   {
-    id: 'follow',
-    label: 'Seguimiento',
+    id: 'map',
+    label: 'Mapa',
+    shortLabel: 'Mapa',
+    icon: Map,
     items: [
-      { id: 'timeline', label: 'Línea de tiempo', icon: CalendarClock },
-      { id: 'verification', label: 'Verificar información', icon: ShieldCheck },
-      { id: 'reunification', label: 'Personas y mascotas', icon: HeartHandshake },
+      { key: 'centers', view: 'centers', label: 'Centros', icon: MapPin },
+      { key: 'roads', view: 'infra', infraTab: 'roads', label: 'Vías afectadas', icon: AlertTriangle },
+      { key: 'intake', view: 'intake', label: 'Reportar', icon: Megaphone },
+      { key: 'reunification', view: 'reunification', label: 'Personas y mascotas', icon: HeartHandshake },
     ],
   },
   {
-    id: 'team',
-    label: 'Equipo técnico',
-    collapsible: true,
+    id: 'live',
+    label: 'El Niño en vivo',
+    shortLabel: 'En vivo',
+    icon: Waves,
     items: [
-      { id: 'overview', label: 'Panel de gestión', icon: LayoutDashboard },
-      { id: 'reports', label: 'Informes .lnd', icon: FileCode2 },
-      { id: 'mesh', label: 'Offline, UCAN y QR', icon: QrCode },
-      { id: 'paquidermus', label: 'Paquidermus y A2A', icon: KeyRound },
-      { id: 'federated', label: 'Arquitectura federada', icon: Network },
-      { id: 'ontology', label: 'Ontología y Atlas', icon: GitBranch },
-      { id: 'stack', label: 'Stack y docs', icon: BookOpen },
-      { id: 'api', label: 'API y MCP', icon: Cpu },
+      { key: 'live', view: 'live', label: 'Clima, mar y ríos', icon: Waves },
+      { key: 'news', view: 'infra', infraTab: 'news', label: 'Alertas y noticias', icon: Newspaper },
+      { key: 'timeline', view: 'timeline', label: 'Línea de tiempo', icon: CalendarClock },
+      { key: 'verification', view: 'verification', label: 'Verificar información', icon: ShieldCheck },
     ],
   },
 ];
 
-/** Las cuatro tareas que más se repiten en el teléfono; el resto vive en «Más». */
-export const MOBILE_TABS: NavItem[] = [
-  { id: 'home', label: 'Inicio', icon: House },
-  { id: 'centers', label: 'Centros', icon: MapPin },
-  { id: 'intake', label: 'Reportar', icon: Megaphone },
-  { id: 'infra', label: 'Vías', icon: AlertTriangle },
-];
+/** Herramientas del equipo: accesibles desde el menú, fuera de las puertas públicas. */
+export const TEAM_SECTION: NavSection = {
+  id: 'team',
+  label: 'Equipo técnico',
+  shortLabel: 'Equipo',
+  icon: Lock,
+  items: [
+    { key: 'overview', view: 'overview', label: 'Panel de gestión', icon: LayoutDashboard },
+    { key: 'governance', view: 'infra', infraTab: 'governance', label: 'Gobernanza y entidades', icon: Landmark },
+    { key: 'reports', view: 'reports', label: 'Informes .lnd', icon: FileCode2 },
+    { key: 'mesh', view: 'mesh', label: 'Offline, UCAN y QR', icon: QrCode },
+    { key: 'paquidermus', view: 'paquidermus', label: 'Paquidermus y A2A', icon: KeyRound },
+    { key: 'federated', view: 'federated', label: 'Arquitectura federada', icon: Network },
+    { key: 'ontology', view: 'ontology', label: 'Ontología y Atlas', icon: GitBranch },
+    { key: 'stack', view: 'stack', label: 'Stack y docs', icon: BookOpen },
+    { key: 'api', view: 'api', label: 'API y MCP', icon: Cpu },
+  ],
+};
+
+export const NAV_SECTIONS: NavSection[] = [...NAV_DOORS, TEAM_SECTION];
+
+export function findActiveNav(view: WorkspaceView, infraTab: InfraTab): { section: NavSection; item: NavItem } {
+  for (const section of NAV_SECTIONS) {
+    const item = section.items.find(
+      (entry) => entry.view === view && (!entry.infraTab || entry.infraTab === infraTab)
+    );
+    if (item) return { section, item };
+  }
+  return { section: NAV_DOORS[0], item: NAV_DOORS[0].items[0] };
+}

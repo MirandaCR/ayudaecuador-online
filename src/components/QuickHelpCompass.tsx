@@ -104,8 +104,8 @@ export default function QuickHelpCompass({
   onFocusCenter,
   onSelectProvinceFilter,
 }: QuickHelpCompassProps) {
-  const [mode, setMode] = useState<HelpModeId>('donate');
-  const [resourceId, setResourceId] = useState<string>('agua');
+  const [mode, setMode] = useState<HelpModeId>('volunteer');
+  const [resourceId, setResourceId] = useState<string>('logistica');
   const [province, setProvince] = useState<string>(initialProvince);
   const [smartQuery, setSmartQuery] = useState<string>('');
   const [searchHits, setSearchHits] = useState<SemanticHit[]>([]);
@@ -221,10 +221,10 @@ export default function QuickHelpCompass({
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-4">
         <div className="space-y-1 max-w-2xl">
           <p className="text-xs font-medium text-[var(--accent-ink)]">
-            Asistente de acción inmediata
+            Más formas de ayudar
           </p>
           <h2 id="quick-help-heading" className="text-xl sm:text-2xl font-bold tracking-tight text-[var(--ink-primary)]">
-            ¿Quieres ayudar? Elige cómo, con qué y dónde
+            Elige cómo, con qué y dónde
           </h2>
           <p className="text-sm text-[var(--ink-muted)] leading-relaxed">
             Priorizamos siempre puntos públicos oficiales del Estado y registramos cada aporte con recibo verificable para que el trabajo de nadie se pierda ni se duplique.

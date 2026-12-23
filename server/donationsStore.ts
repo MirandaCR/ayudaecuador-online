@@ -27,6 +27,8 @@ const ALL_DONATION_CENTERS: PreviewCenter[] = [
 
 interface InternalDonationLot extends DonationLot {
   private_contact_enc: string;
+  /** Hash del código impreso en la etiqueta. Falta en donaciones anteriores: esas solo las confirma el equipo. */
+  delivery_code_hash?: string;
 }
 
 const VALID_TRANSITIONS: Record<DonationTrackingStatus, DonationTrackingStatus[]> = {
@@ -76,6 +78,27 @@ function encryptPrivateContact(plain: string): string {
   const encrypted = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
   const tag = cipher.getAuthTag();
   return `${iv.toString('hex')}:${tag.toString('hex')}:${encrypted.toString('hex')}`;
+}
+
+/** Sin 0, 1, I, L ni O, que se confunden al copiarlos de una etiqueta. */
+const DELIVERY_CODE_ALPHABET = '23456789ABCDEFGHJKMNPQRSTUVWXYZ';
+
+function createDeliveryCode(): string {
+  return Array.from({ length: 8 }, () => DELIVERY_CODE_ALPHABET[crypto.randomInt(DELIVERY_CODE_ALPHABET.length)]).join('');
+}
+
+function hashDeliveryCode(folio: string, code: string): string {
+  const clean = code.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  return crypto.createHash('sha256').update(`${folio}:${clean}`).digest('hex');
+}
+
+export function isDeliveryCodeValid(folio: string, code: unknown): boolean {
+  const lot = lotsStore.find((item) => item.folio === folio.trim().toUpperCase());
+  if (!lot?.delivery_code_hash || typeof code !== 'string' || code.length > 40) return false;
+  return crypto.timingSafeEqual(
+    Buffer.from(lot.delivery_code_hash, 'hex'),
+    Buffer.from(hashDeliveryCode(lot.folio, code), 'hex')
+  );
 }
 
 function getValidatedAlertBoost(center: PreviewCenter): { boost: number; label: string | null } {
@@ -252,7 +275,7 @@ export function computePriorityMatches(input: {
 const lotsStore: InternalDonationLot[] = [];
 
 function toPublicLot(lot: InternalDonationLot): DonationLot {
-  const { private_contact_enc: _hidden, ...pub } = lot;
+  const { private_contact_enc: _contact, delivery_code_hash: _code, ...pub } = lot;
   return pub;
 }
 
@@ -295,7 +318,7 @@ export function createDonationLot(input: {
   quantity: string;
   origin_province: string;
   target_center_slug: string;
-}): DonationLot | { error: string } {
+}): { lot: DonationLot; delivery_code: string } | { error: string } {
   const center = ALL_DONATION_CENTERS.find((c) => c.slug === input.target_center_slug);
   if (!center) {
     return { error: 'La entidad destino seleccionada no está en el directorio verificado.' };
@@ -316,6 +339,7 @@ export function createDonationLot(input: {
   const code = crypto.randomBytes(2).toString('hex').toUpperCase();
   const folio = `DON-EC-${datePart}-${code}`;
   const now = new Date().toISOString();
+  const deliveryCode = createDeliveryCode();
 
   const shortLink = getOrCreateShortLink({
     kind: 'donation_lot',
@@ -345,6 +369,7 @@ export function createDonationLot(input: {
     created_at: now,
     updated_at: now,
     private_contact_enc: encryptPrivateContact(input.donor_contact),
+    delivery_code_hash: hashDeliveryCode(folio, deliveryCode),
     history: [
       {
         status: 'comprometido',
@@ -356,7 +381,8 @@ export function createDonationLot(input: {
 
   lotsStore.unshift(record);
   persistDonationsState();
-  return toPublicLot(record);
+  // El código solo se entrega aquí: después nadie puede consultarlo.
+  return { lot: toPublicLot(record), delivery_code: deliveryCode };
 }
 
 export function transitionDonationStatus(
@@ -448,6 +474,9 @@ export function confirmDonationByQr(input: {
   const lot = lotsStore.find((l) => l.folio === clean);
   if (!lot) {
     return { error: 'Folio QR no encontrado en el registro de entregas.', statusCode: 404 };
+  }
+  if (lot.status === 'verificado') {
+    return { error: 'Esta donación ya tiene su recepción confirmada.', statusCode: 409 };
   }
 
   const now = new Date().toISOString();

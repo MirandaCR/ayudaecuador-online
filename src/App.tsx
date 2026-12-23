@@ -1,22 +1,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import {
-  Activity,
-  ChevronLeft,
-  ChevronRight,
-  Phone,
-  Search,
-  SlidersHorizontal,
-} from 'lucide-react';
+import { SlidersHorizontal } from 'lucide-react';
 import { NavigationDrawer } from '@/components/cilo/b-drawer-12';
 import AccessibilityDrawer from './components/AccessibilityDrawer';
 import { ActivityTimelineHub } from './components/ActivityTimelineHub';
 import ApiMcpHub, { type ApiSubTab } from './components/ApiMcpHub';
+import PillTabs from './components/shell/PillTabs';
+import { CuratorTokenBar } from './components/CuratorTokenBar';
 import CitizenHome from './components/home/CitizenHome';
+import ElNinoLive from './components/live/ElNinoLive';
 import CommunityDocsPage from './components/CommunityDocsPage';
 import CommunityRoadmapHub from './components/CommunityRoadmapHub';
 import ConfigurableWidgetDeck, { type WidgetId } from './components/ConfigurableWidgetDeck';
 import ConnectorInspectorModal from './components/ConnectorInspectorModal';
-import DonorPortalSection from './components/DonorPortalSection';
+import DonatePage from './components/donate/DonatePage';
 import FactCheckDesk from './components/FactCheckDesk';
 import { FederatedOpsHub } from './components/FederatedOpsHub';
 import GovernanceHub from './components/GovernanceHub';
@@ -34,7 +30,9 @@ import ReunificationPhase2Deck from './components/ReunificationPhase2Deck';
 import RoleWorkflowGuide from './components/RoleWorkflowGuide';
 import MobileTabBar from './components/shell/MobileTabBar';
 import NavList from './components/shell/NavList';
-import type { WorkspaceView } from './components/shell/navigation';
+import SectionNav from './components/shell/SectionNav';
+import TopBar from './components/shell/TopBar';
+import { findActiveNav, type InfraTab, type NavItem, type WorkspaceView } from './components/shell/navigation';
 import SiteDeckPreview from './components/SiteDeckPreview';
 import SourceRepositoryHub from './components/SourceRepositoryHub';
 import { StackLicensesEnvHub } from './components/StackLicensesEnvHub';
@@ -43,6 +41,8 @@ import TacticalNewsPanel from './components/TacticalNewsPanel';
 import { UcantoMeshHub } from './components/UcantoMeshHub';
 import VolunteersHub from './components/VolunteersHub';
 import { useUiPreferences } from './context/UiPreferencesContext';
+import { findDeliveryCode, findFolio } from './lib/donation';
+import { useCuratorRole } from './hooks/useCuratorRole';
 import { OFFICIAL_ASAMBLEA_CENTERS } from './data/officialAsambleaCenters';
 import { OFFICIAL_MTDH_CENTERS } from './data/officialMtdhCenters';
 import {
@@ -54,54 +54,51 @@ import {
   INITIAL_INTELLIGENCE_REPORTS,
   INITIAL_PENDING_REQUESTS,
   sortCentersByHierarchy,
-  type EmergencyTypeId,
+  type NeedCategory,
   type PreviewCenter,
 } from './types/sitedeck';
 
-type InfraSubTab = 'roads' | 'news' | 'governance';
-type VerificationSubTab = 'sources' | 'desk';
+type VerificationSubTab = 'sources' | 'desk' | 'emergencies';
 type ReportsSubTab = 'explorer' | 'builder';
 type StackSubTab = 'stack_env' | 'docs' | 'roadmap';
 
-const VIEW_TITLES: Record<WorkspaceView, string> = {
-  home: 'Inicio',
-  overview: 'Panel de gestión',
-  intake: 'Reportar',
-  timeline: 'Línea de tiempo',
-  centers: 'Centros y mapa',
-  infra: 'Vías y alertas',
-  donate: 'Donar',
-  volunteers: 'Voluntarios',
-  verification: 'Verificar información',
-  paquidermus: 'Paquidermus y A2A',
-  mesh: 'Offline, UCAN y QR',
-  federated: 'Arquitectura federada COE/OCHA',
-  ontology: 'Ontología y conectores Atlas / MCP',
-  reunification: 'Personas y mascotas',
-  reports: 'Informes LANDDY .lnd',
-  stack: 'Stack, ENV y Docs LEAN',
-  api: 'API pública y conectores MCP',
-};
+/** Vistas de rol cuyas acciones exigen una credencial del servidor. */
+const CREDENTIAL_ROLES: ReadonlySet<TacticalRoleId> = new Set([
+  'reporter',
+  'coordinator',
+  'center_admin',
+  'official_media',
+  'super_admin',
+]);
 
 export default function App() {
   const { setDrawerOpen } = useUiPreferences();
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const viewTitleRef = useRef<HTMLHeadingElement>(null);
   const [widgetsEditing, setWidgetsEditing] = useState(false);
   const [highlightedWidgetId, setHighlightedWidgetId] = useState<WidgetId | null>(null);
 
   const [activeView, setActiveView] = useState<WorkspaceView>('home');
-  const [infraSubTab, setInfraSubTab] = useState<InfraSubTab>('roads');
-  const [verificationSubTab, setVerificationSubTab] = useState<VerificationSubTab>('sources');
+  const [infraSubTab, setInfraSubTab] = useState<InfraTab>('roads');
+  const [verificationSubTab, setVerificationSubTab] = useState<VerificationSubTab>('desk');
   const [highlightedSourceCode, setHighlightedSourceCode] = useState<string | null>(null);
   const [reportsSubTab, setReportsSubTab] = useState<ReportsSubTab>('explorer');
   const [stackSubTab, setStackSubTab] = useState<StackSubTab>('stack_env');
   const [donorPresetProvince, setDonorPresetProvince] = useState<string>('');
-  const [donorPresetEmergency, setDonorPresetEmergency] = useState<EmergencyTypeId | ''>('');
+  const [donorPresetCategory, setDonorPresetCategory] = useState<NeedCategory | ''>('');
+  const [scannedFolio, setScannedFolio] = useState('');
+  const [scannedCode, setScannedCode] = useState('');
   const [volunteerInitialTab, setVolunteerInitialTab] = useState<'register' | 'log' | 'directory' | 'worker'>('register');
   const [apiSubTab, setApiSubTab] = useState<ApiSubTab>('endpoints');
+  // El selector solo cambia la vista; los permisos salen de la sesión verificada por el servidor.
   const [activeRole, setActiveRole] = useState<TacticalRoleId>('public');
+  const sessionRole = useCuratorRole();
+  const { section: activeSection, item: activeNavItem } = findActiveNav(activeView, infraSubTab);
+  // Reportar y Ontología ya incluyen su propia barra de credencial.
+  const showCredentialBar =
+    (CREDENTIAL_ROLES.has(activeRole) || sessionRole !== 'public') &&
+    activeView !== 'intake' &&
+    activeView !== 'ontology';
   const [selectedProvince, setSelectedProvince] = useState<string>('');
 
   // Only real verified official public centers (zero fabricated sample data).
@@ -139,11 +136,22 @@ export default function App() {
 
   const goTo = useCallback((view: WorkspaceView) => {
     setActiveView(view);
+    setScannedFolio('');
+    setScannedCode('');
     setMobileMenuOpen(false);
     window.scrollTo({ top: 0 });
     // Quien usa lector de pantalla o teclado empieza en la vista nueva, no en el botón anterior.
     viewTitleRef.current?.focus({ preventScroll: true });
   }, []);
+
+  const openNavItem = useCallback(
+    (item: NavItem) => {
+      if (item.infraTab) setInfraSubTab(item.infraTab);
+      setDonorPresetCategory('');
+      goTo(item.view);
+    },
+    [goTo]
+  );
 
   const jumpToWidget = useCallback((widgetId: WidgetId) => {
     setActiveView('overview');
@@ -171,6 +179,14 @@ export default function App() {
           setExternalFocusRequest({ slug, openDrawer: true, nonce: Date.now() });
         }
       } else if (hash.startsWith('#lote-')) {
+        const folio = findFolio(hash) ?? '';
+        const code = findDeliveryCode(hash);
+        setScannedFolio(folio);
+        if (code) {
+          setScannedCode(code);
+          // El código no se queda en la barra de direcciones: compartir ese enlace permitiría confirmar la entrega.
+          window.history.replaceState(window.history.state, '', `#lote-${folio}`);
+        }
         setActiveView('donate');
       } else if (hash.startsWith('#fuente-')) {
         const code = decodeURIComponent(hash.slice('#fuente-'.length));
@@ -255,81 +271,8 @@ export default function App() {
     [goTo]
   );
 
-  const renderSidebarContent = (compact: boolean) => (
-    <div className="flex flex-col h-full bg-[var(--surface-panel)] border-r border-[var(--border-hairline)]">
-      <div className="h-14 px-3.5 flex items-center justify-between border-b border-[var(--border-hairline)] shrink-0">
-        {!compact && (
-          <button
-            type="button"
-            onClick={() => goTo('home')}
-            className="flex flex-col text-left cursor-pointer min-w-0"
-          >
-            <span className="text-sm font-bold tracking-tight text-[var(--ink-primary)] truncate">
-              ayudaecuador.online
-            </span>
-            <span className="text-[11px] text-[var(--ink-muted)] truncate">
-              Red ciudadana de ayuda
-            </span>
-          </button>
-        )}
-        {compact && (
-          <button
-            type="button"
-            onClick={() => goTo('home')}
-            aria-label="Ir al inicio"
-            className="mx-auto p-1.5 rounded-lg text-[var(--accent)] hover:bg-[var(--surface-subtle)] cursor-pointer"
-          >
-            <Activity className="w-5 h-5" />
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => setSidebarCollapsed((c) => !c)}
-          aria-label={compact ? 'Expandir barra lateral' : 'Contraer barra lateral'}
-          className="hidden lg:inline-flex p-1.5 rounded-lg text-[var(--ink-muted)] hover:text-[var(--ink-primary)] hover:bg-[var(--surface-subtle)] cursor-pointer shrink-0"
-        >
-          {compact ? <ChevronRight className="w-4 h-4" /> : <ChevronLeft className="w-4 h-4" />}
-        </button>
-      </div>
-
-      <nav aria-label="Navegación principal" className="flex-1 overflow-y-auto px-2.5 py-4">
-        <NavList activeView={activeView} compact={compact} onSelect={goTo} />
-      </nav>
-
-      {!compact && (
-        <div className="p-3 border-t border-[var(--border-hairline)] space-y-2 text-[11px] text-[var(--ink-muted)]">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-            <a
-              href="/api/v1/public/offline-pack.lnd"
-              target="_blank"
-              rel="noreferrer"
-              className="text-[var(--accent)] hover:underline"
-            >
-              .lnd offline
-            </a>
-            <a
-              href="/api/v1/timeline"
-              target="_blank"
-              rel="noreferrer"
-              className="text-[var(--accent)] hover:underline"
-            >
-              timeline JSON
-            </a>
-            <button
-              type="button"
-              onClick={() => setPrivacyOpen(true)}
-              className="text-[var(--accent)] hover:underline cursor-pointer"
-            >
-              LOPDP
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
-  );
-
   return (
-    <div className="min-h-dvh flex bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
+    <div className="min-h-dvh flex flex-col bg-[var(--surface-canvas)] text-[var(--ink-primary)]">
       <a
         href="#contenido"
         className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-3 focus:z-[60] focus:rounded-lg focus:bg-[var(--surface-elevated)] focus:px-4 focus:py-3 focus:text-sm focus:font-semibold"
@@ -337,14 +280,15 @@ export default function App() {
         Saltar al contenido
       </a>
 
-      {/* Desktop AdventureLog-inspired left sidebar */}
-      <aside
-        className={`hidden lg:block sticky top-0 h-dvh shrink-0 transition-all duration-200 ${
-          sidebarCollapsed ? 'w-16' : 'w-60'
-        }`}
-      >
-        {renderSidebarContent(sidebarCollapsed)}
-      </aside>
+      <TopBar
+        activeSection={activeSection.id}
+        menuOpen={mobileMenuOpen}
+        onSelect={openNavItem}
+        onOpenMenu={() => setMobileMenuOpen(true)}
+        onOpenSearch={() => setCommandOpen(true)}
+        onOpenDisplay={() => setDrawerOpen(true)}
+      />
+      <SectionNav section={activeSection} activeKey={activeNavItem.key} onSelect={openNavItem} />
 
       <NavigationDrawer
         open={mobileMenuOpen}
@@ -354,44 +298,14 @@ export default function App() {
         showTrigger={false}
       >
         {(currentLink) => (
-          <NavList activeView={activeView} activeRef={currentLink} onSelect={goTo} />
-        )}
-      </NavigationDrawer>
-
-      {/* Right workspace column */}
-      <div className="flex-1 min-w-0 flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
-        {/* Compact utility top bar */}
-        <header className="sticky top-0 z-30 h-14 border-b border-[var(--border-hairline)] bg-[var(--surface-panel)]/95 backdrop-blur px-3 sm:px-6 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <h1
-              ref={viewTitleRef}
-              tabIndex={-1}
-              className="text-base font-semibold tracking-tight text-[var(--ink-primary)] truncate outline-none"
-            >
-              {VIEW_TITLES[activeView]}
-            </h1>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <a
-              href="tel:911"
-              className="min-h-10 px-3 rounded-lg bg-[var(--alert-red-soft)] text-sm font-semibold text-[var(--alert-red)] inline-flex items-center gap-1.5 whitespace-nowrap hover:underline"
-            >
-              <Phone className="w-4 h-4" aria-hidden="true" />
-              <span className="sm:hidden" aria-hidden="true">911</span>
-              <span className="sr-only sm:not-sr-only">Llamar al 911</span>
-            </a>
-            <div className="hidden xl:block">
-              <PWAInstallButton />
-            </div>
-            <DataSaverToggle compact />
-            <label className="hidden sm:flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-              <span className="sr-only">Rol activo</span>
+          <div className="space-y-5">
+            <NavList activeKey={activeNavItem.key} activeRef={currentLink} onSelect={openNavItem} />
+            <label className="block space-y-1.5 px-2.5 text-[0.8125rem] font-semibold text-[var(--ink-muted)]">
+              Ver la app como
               <select
                 value={activeRole}
                 onChange={(e) => setActiveRole(e.target.value as TacticalRoleId)}
-                aria-label="Seleccionar vista por rol"
-                className="min-h-[36px] px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-xs font-medium text-[var(--ink-primary)]"
+                className="nb-input h-11 w-full px-2.5 text-sm font-medium text-[var(--ink-primary)]"
               >
                 {TACTICAL_ROLES.map((r) => (
                   <option key={r.id} value={r.id}>
@@ -400,45 +314,55 @@ export default function App() {
                 ))}
               </select>
             </label>
-            <button
-              type="button"
-              onClick={() => setDrawerOpen(true)}
-              aria-label="Personalizar pantalla, colores y accesibilidad"
-              className="min-h-10 min-w-10 justify-center px-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-xs font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--surface-subtle)] whitespace-nowrap"
-            >
-              <SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden md:inline">Pantalla</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setCommandOpen(true)}
-              aria-label="Buscar centros, provincias y secciones"
-              className="nb-btn nb-btn-primary min-h-10 min-w-10 justify-center px-3 text-xs inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
-            >
-              <Search className="w-3.5 h-3.5" aria-hidden="true" />
-              <span className="hidden sm:inline">Buscar</span>
-            </button>
+            <div className="flex flex-wrap gap-2 border-t border-[var(--border-hairline)] px-2.5 pt-5">
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileMenuOpen(false);
+                  setDrawerOpen(true);
+                }}
+                className="nb-btn inline-flex min-h-11 cursor-pointer items-center gap-2 px-3 text-sm"
+              >
+                <SlidersHorizontal className="size-4" aria-hidden="true" />
+                Pantalla y accesibilidad
+              </button>
+              <DataSaverToggle />
+              <PWAInstallButton />
+            </div>
           </div>
-        </header>
+        )}
+      </NavigationDrawer>
 
+      <div className="flex-1 min-w-0 flex flex-col pb-[calc(4.5rem+env(safe-area-inset-bottom))] lg:pb-0">
         <OfflineBanner />
 
         <main id="contenido" className="flex-1 w-full max-w-[1380px] mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8 cq-shell">
+          <h1 ref={viewTitleRef} tabIndex={-1} className="sr-only">
+            {activeNavItem.label}
+          </h1>
+          {showCredentialBar && (
+            <div className="mb-6">
+              <CuratorTokenBar />
+            </div>
+          )}
           {activeView === 'home' && (
             <div className="space-y-12 sm:space-y-14">
               <CitizenHome
                 centers={centers}
                 province={selectedProvince}
                 onProvinceChange={setSelectedProvince}
-                onDonate={() => {
+                onHelp={() => {
                   setDonorPresetProvince(selectedProvince);
+                  setDonorPresetCategory('');
+                  goTo('donate');
+                }}
+                onDonateCategory={(category) => {
+                  setDonorPresetProvince(selectedProvince);
+                  setDonorPresetCategory(category);
                   goTo('donate');
                 }}
                 onReport={() => goTo('intake')}
-                onVolunteer={() => {
-                  setVolunteerInitialTab('register');
-                  goTo('volunteers');
-                }}
+                onOpenLive={() => goTo('live')}
                 onOpenCenters={() => goTo('centers')}
                 onOpenInfra={(tab) => {
                   setInfraSubTab(tab);
@@ -457,6 +381,7 @@ export default function App() {
                 onSelectProvinceFilter={setSelectedProvince}
                 onGoDonate={(prov) => {
                   if (prov) setDonorPresetProvince(prov);
+                  setDonorPresetCategory('');
                   goTo('donate');
                 }}
                 onGoVolunteer={(prov, openWorkerTab) => {
@@ -465,7 +390,7 @@ export default function App() {
                   goTo('volunteers');
                 }}
                 onGoVerify={() => {
-                  setVerificationSubTab('sources');
+                  setVerificationSubTab('desk');
                   goTo('verification');
                 }}
                 onGoInfra={() => {
@@ -595,7 +520,7 @@ export default function App() {
                   className="text-left rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 hover:bg-[var(--surface-subtle)] cursor-pointer space-y-1"
                 >
                   <p className="text-xs font-semibold text-[var(--ink-muted)]">4. Flujo protegido</p>
-                  <p className="text-sm font-semibold text-[var(--ink-primary)]">Personas (Fase 2)</p>
+                  <p className="text-sm font-semibold text-[var(--ink-primary)]">Personas y mascotas</p>
                   <p className="text-xs text-[var(--ink-secondary)]">Aislado de RSS, .lnd y APIs públicas.</p>
                 </button>
               </div>
@@ -653,7 +578,7 @@ export default function App() {
 
           {activeView === 'intake' && (
             <QuickIntakeHub
-              actorRole={activeRole}
+              actorRole={sessionRole}
               onGoPhase2={() => goTo('reunification')}
               onOpenOntology={() => goTo('ontology')}
             />
@@ -667,74 +592,66 @@ export default function App() {
               onOpenPrivacy={() => setPrivacyOpen(true)}
               selectedProvince={selectedProvince}
               onSelectProvince={setSelectedProvince}
-              activeRole={activeRole}
+              activeRole={sessionRole}
               infrastructureReports={infraReports}
               externalFocusRequest={externalFocusRequest}
               onCountsChange={handleCountsChange}
             />
           )}
 
+          {activeView === 'live' && (
+            <ElNinoLive
+              onOpenNews={() => {
+                setInfraSubTab('news');
+                goTo('infra');
+              }}
+              onOpenVerification={() => goTo('verification')}
+            />
+          )}
+
           {activeView === 'infra' && (
             <div className="space-y-6">
-              <div role="tablist" aria-label="Vías, alertas y gobernanza" className="seg-bar flex flex-wrap items-center gap-1 w-fit">
-                {(
-                  [
-                    { id: 'roads', label: 'Vías e infraestructura' },
-                    { id: 'news', label: 'Alertas y noticias' },
-                    { id: 'governance', label: 'Gobernanza y entidades' },
-                  ] as const
-                ).map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={infraSubTab === t.id}
-                    onClick={() => setInfraSubTab(t.id)}
-                    className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-                      infraSubTab === t.id ? 'seg-btn-active' : 'seg-btn-idle'
-                    }`}
-                  >
-                    {t.label}
-                  </button>
-                ))}
-              </div>
               {infraSubTab === 'roads' && (
                 <InfrastructureReportsPanel
-                  activeRole={activeRole}
+                  activeRole={sessionRole}
                   onReportsUpdated={setInfraReports}
                 />
               )}
               {infraSubTab === 'news' && (
                 <TacticalNewsPanel
-                  activeRole={activeRole}
-                  onDonateForEmergency={(prov, emType) => {
+                  activeRole={sessionRole}
+                  onDonateForEmergency={(prov) => {
                     setDonorPresetProvince(prov);
-                    setDonorPresetEmergency(emType);
+                    setDonorPresetCategory('');
                     goTo('donate');
                   }}
                   onOpenReports={() => goTo('reports')}
                   onOpenVerification={() => goTo('verification')}
                 />
               )}
-              {infraSubTab === 'governance' && <GovernanceHub activeRole={activeRole} />}
+              {infraSubTab === 'governance' && <GovernanceHub activeRole={sessionRole} />}
             </div>
           )}
 
           {activeView === 'donate' && (
-            <DonorPortalSection
+            <DonatePage
+              key={`${scannedFolio}|${donorPresetCategory}`}
               centers={centers}
               initialProvince={donorPresetProvince}
-              initialEmergencyType={donorPresetEmergency}
-              onFocusCenter={(slug) => {
-                setActiveView('centers');
+              initialCategory={donorPresetCategory}
+              initialFolio={scannedFolio}
+              initialCode={scannedCode}
+              onOpenCenter={(slug) => {
                 setExternalFocusRequest({ slug, openDrawer: true, nonce: Date.now() });
+                goTo('centers');
               }}
+              onVolunteer={() => goTo('volunteers')}
             />
           )}
 
           {activeView === 'volunteers' && (
             <VolunteersHub
-              activeRole={activeRole}
+              activeRole={sessionRole}
               centers={centers}
               initialSubTab={volunteerInitialTab}
             />
@@ -742,66 +659,40 @@ export default function App() {
 
           {activeView === 'verification' && (
             <div className="space-y-6">
-              <div role="tablist" aria-label="Herramientas de verificación" className="seg-bar flex flex-wrap items-center gap-1 w-fit">
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={verificationSubTab === 'sources'}
-                  onClick={() => setVerificationSubTab('sources')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-                    verificationSubTab === 'sources' ? 'seg-btn-active' : 'seg-btn-idle'
-                  }`}
-                >
-                  Repositorio de fuentes y cuarentena
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={verificationSubTab === 'desk'}
-                  onClick={() => setVerificationSubTab('desk')}
-                  className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-                    verificationSubTab === 'desk' ? 'seg-btn-active' : 'seg-btn-idle'
-                  }`}
-                >
-                  Mesa de fact-check y emergencias
-                </button>
-              </div>
+              <PillTabs
+                label="Verificar información"
+                active={verificationSubTab}
+                onSelect={setVerificationSubTab}
+                tabs={[
+                  { id: 'desk', label: 'Revisar una noticia' },
+                  { id: 'sources', label: 'Fuentes oficiales' },
+                  { id: 'emergencies', label: 'Emergencias registradas' },
+                ]}
+              />
               {verificationSubTab === 'sources' ? (
                 <SourceRepositoryHub
-                  activeRole={activeRole}
+                  activeRole={sessionRole}
                   highlightedCode={highlightedSourceCode}
                   onClearHighlight={() => setHighlightedSourceCode(null)}
                 />
               ) : (
-                <FactCheckDesk activeRole={activeRole} onSelectRole={setActiveRole} />
+                <FactCheckDesk
+                  activeRole={sessionRole}
+                  section={verificationSubTab === 'emergencies' ? 'emergencies' : 'factcheck'}
+                />
               )}
             </div>
           )}
 
-          {activeView === 'paquidermus' && <PaquidermusAppManager actorRole={activeRole} />}
+          {activeView === 'paquidermus' && <PaquidermusAppManager actorRole={sessionRole} />}
 
-          {activeView === 'mesh' && <UcantoMeshHub actorRole={activeRole} />}
+          {activeView === 'mesh' && <UcantoMeshHub actorRole={sessionRole} />}
 
-          {activeView === 'federated' && <FederatedOpsHub actorRole={activeRole} />}
+          {activeView === 'federated' && <FederatedOpsHub actorRole={sessionRole} />}
 
-          {activeView === 'ontology' && <OntologyAtlasHub actorRole={activeRole} />}
+          {activeView === 'ontology' && <OntologyAtlasHub actorRole={sessionRole} />}
 
-          {activeView === 'reunification' && (
-            <div className="space-y-6">
-              <div className="border-b border-[var(--border-hairline)] pb-5 max-w-2xl space-y-2">
-                <p className="text-xs font-medium text-[var(--accent)]">
-                  Privacidad protegida, fuera de las listas y APIs públicas
-                </p>
-                <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-[var(--ink-primary)]">
-                  Personas y mascotas (Fase 2)
-                </h2>
-                <p className="text-sm text-[var(--ink-secondary)] leading-relaxed">
-                  Los 3 casos protegidos del corte El Niño 2026 no se publican en línea de tiempo, CSV, RSS ni paquetes .lnd. Toda coincidencia requiere verificación humana de identidad.
-                </p>
-              </div>
-              <ReunificationPhase2Deck activeRole={activeRole} />
-            </div>
-          )}
+          {activeView === 'reunification' && <ReunificationPhase2Deck activeRole={sessionRole} />}
 
           {activeView === 'reports' && (
             <div className="space-y-6">
@@ -905,7 +796,7 @@ export default function App() {
               <span aria-hidden="true">·</span>
               <a href="tel:911" className="hover:underline">Emergencias: ECU 911</a>
             </div>
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 [&>a]:py-1">
               <a href="/.well-known/agent.json" target="_blank" rel="noreferrer" className="hover:underline">
                 agent.json
               </a>
@@ -914,6 +805,9 @@ export default function App() {
               </a>
               <a href="/api/v1/public/offline-pack.lnd" target="_blank" rel="noreferrer" className="hover:underline">
                 offline-pack.lnd
+              </a>
+              <a href="/api/v1/timeline" target="_blank" rel="noreferrer" className="hover:underline">
+                timeline.json
               </a>
               <a href="/api/v1/openapi.json" target="_blank" rel="noreferrer" className="hover:underline">
                 OpenAPI
@@ -934,10 +828,8 @@ export default function App() {
       </div>
 
       <MobileTabBar
-        activeView={activeView}
-        menuOpen={mobileMenuOpen}
-        onSelect={goTo}
-        onOpenMenu={() => setMobileMenuOpen(true)}
+        activeSection={activeSection.id}
+        onSelect={openNavItem}
       />
 
       <TacticalCommandModal

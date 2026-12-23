@@ -51,6 +51,41 @@ const rings = PROVINCE_SHAPES.flatMap(({ name, d, inset }) =>
   })),
 );
 
+export interface MapFocus {
+  scale: number;
+  x: number;
+  y: number;
+}
+
+/** Acercamiento que centra una provincia y deja aire alrededor. Sin provincia, el país completo. */
+export function focusProvince(name: string): MapFocus {
+  const shape = PROVINCE_SHAPES.find((item) => item.name === name);
+  if (!shape) return { scale: 1, x: 0, y: 0 };
+
+  const points = shape.d.match(/-?[\d.]+,-?[\d.]+/g)!.map((pair) => pair.split(',').map(Number));
+  const xs = points.map(([x]) => x);
+  const ys = points.map(([, y]) => y);
+  const [left, right, top, bottom] = [Math.min(...xs), Math.max(...xs), Math.min(...ys), Math.max(...ys)];
+  const { width, height } = ECUADOR_MAP_VIEWBOX;
+  const scale = Math.min((width * 0.78) / (right - left), (height * 0.78) / (bottom - top), 6);
+  return {
+    scale,
+    x: width / 2 - ((left + right) / 2) * scale,
+    y: height / 2 - ((top + bottom) / 2) * scale,
+  };
+}
+
+/** Coordenadas del centro de una provincia: el inverso de projectLatLng. */
+export function provinceCenter(name: string): { latitude: number; longitude: number } | null {
+  const shape = PROVINCE_SHAPES.find((item) => item.name === name);
+  if (!shape) return null;
+  const scale = shape.inset ? 31 : 99.555;
+  return {
+    latitude: (shape.inset ? 0.65 : 1.434312) - (shape.cy - 12) / scale,
+    longitude: (shape.cx - 12) / scale - (shape.inset ? 91.67 : 81.01301),
+  };
+}
+
 export function projectLatLng(lat: number, lng: number): { x: number; y: number } | null {
   if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
 

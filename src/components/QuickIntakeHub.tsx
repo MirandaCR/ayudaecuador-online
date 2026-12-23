@@ -16,7 +16,12 @@ import {
   Trash2,
   WifiOff,
 } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { TEXTAREA } from '../lib/formStyles';
 import { CuratorTokenBar } from './CuratorTokenBar';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
 import ListSkeleton from './shell/ListSkeleton';
 import { curatorAuthHeaders } from '../lib/curatorSession';
 
@@ -376,7 +381,7 @@ export function QuickIntakeHub({
     saveOfflineQueue(remaining);
     setOfflineQueue(remaining);
     if (sent > 0) {
-      setFeedback(`Se sincronizaron ${sent} reporte(s) guardados offline.`);
+      setFeedback(sent === 1 ? 'Se envió el reporte guardado.' : `Se enviaron ${sent} reportes guardados.`);
       await loadItems();
     }
   }, [loadItems]);
@@ -413,7 +418,7 @@ export function QuickIntakeHub({
     setError(null);
     setFeedback(null);
     if (!rawInput.trim() && !flyerPreview && !ocrText.trim()) {
-      setError('Pega un enlace, un mensaje corto o adjunta una foto del flyer.');
+      setError('Escribe qué pasa, pega un enlace o agrega una foto.');
       return;
     }
 
@@ -475,7 +480,7 @@ export function QuickIntakeHub({
           ? `Filtrado automático como ruido (${d.item.noise_flag}).`
           : d.item?.possible_duplicate_of
             ? `Recibido (${d.item.code}). Posible duplicado de ${d.item.possible_duplicate_of} (no fusionado solo).`
-            : `Recibido (${d.item.code}) en la cola de curación humana.`
+            : `Gracias. Recibimos tu reporte ${d.item.code}. Una persona lo revisará.`
       );
       await loadItems();
     } catch {
@@ -484,7 +489,7 @@ export function QuickIntakeHub({
       setOfflineQueue(next);
       setRawInput('');
       setFlyerPreview(null);
-      setFeedback('Conexión inestable: guardado en el dispositivo para sincronizar luego.');
+      setFeedback('No hubo respuesta. Quedó guardado en este dispositivo y se enviará al volver la señal.');
     } finally {
       setSubmitting(false);
     }
@@ -662,74 +667,61 @@ export function QuickIntakeHub({
   }
 
   return (
-    <section className="space-y-6">
-      <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between border-b border-[var(--border-hairline)] pb-4">
-        <div className="space-y-1 max-w-3xl">
-          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-[var(--ink-primary)]">
-            Reportar en 1 minuto y cola de curación
-          </h2>
-          <p className="text-sm text-[var(--ink-secondary)]">
-            Pega un enlace (X, Facebook, WhatsApp), un texto suelto o la foto de un flyer. Sin cédula, sin RUC y sin coordenadas obligatorias.
-          </p>
-        </div>
-        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-sm">
-          {onOpenOntology && (
-            <button
-              type="button"
-              onClick={onOpenOntology}
-              className="min-h-[44px] inline-flex items-center font-medium text-[var(--ink-secondary)] hover:text-[var(--accent)] hover:underline whitespace-nowrap cursor-pointer"
-            >
-              Configurar tipos y acciones →
-            </button>
-          )}
-          {onGoPhase2 && (
-            <button
-              type="button"
-              onClick={onGoPhase2}
-              className="min-h-[44px] inline-flex items-center font-medium text-[var(--accent)] hover:underline whitespace-nowrap cursor-pointer"
-            >
-              ¿Personas desaparecidas? Fase 2 →
-            </button>
-          )}
-        </div>
-      </div>
+    <div className="space-y-8">
+      <PageIntro
+        title="Cuéntanos qué pasa"
+        picture="megafono"
+        actions={
+          onGoPhase2 && (
+            <Button variant="outline" className="h-12 cursor-pointer px-5 text-[0.9375rem]" onClick={onGoPhase2}>
+              Busco a una persona o mascota
+            </Button>
+          )
+        }
+      >
+        Un centro que recibe ayuda, una necesidad o una alerta en tu barrio. No pedimos cédula. Si hay peligro ahora, llama al{' '}
+        <a href="tel:911" className="font-bold text-[var(--ink-primary)] underline underline-offset-4">
+          911
+        </a>
+        .
+      </PageIntro>
 
       {/* Zero-friction single-field form */}
       <form
         onSubmit={handleSubmit}
-        className="rounded-xl border border-[var(--border-hairline)] bg-[var(--surface-panel)] p-4 sm:p-5 space-y-3"
+        className="max-w-4xl space-y-4"
       >
         <div className="flex items-center justify-between gap-2">
-          <label htmlFor="quick-intake-input" className="text-sm font-semibold text-[var(--ink-primary)]">
-            Enlace, texto o referencia barrial
+          <label htmlFor="quick-intake-input" className="text-lg font-bold text-[var(--ink-primary)]">
+            Escríbelo como se lo contarías a alguien, o pega un enlace
           </label>
           {!isOnline && (
             <span className="inline-flex items-center gap-1 text-sm font-medium text-amber-700 dark:text-amber-300">
-              <WifiOff className="w-3.5 h-3.5" /> Modo offline
+              <WifiOff className="w-3.5 h-3.5" /> Sin internet: se guardará aquí
             </span>
           )}
         </div>
 
         <textarea
           id="quick-intake-input"
-          rows={3}
+          rows={5}
           value={rawInput}
           onChange={(e) => setRawInput(e.target.value)}
-          placeholder='Ej. "Acopio en Acacias MZ-C2 Villa 4, frente a Mi Comisariato, reciben agua y botas. WhatsApp 099..." o pega solo el enlace https://x.com/...'
-          className="w-full p-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)] placeholder:text-[var(--ink-muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/30"
+          placeholder="En el barrio Las Acacias de Portoviejo reciben agua y botas, junto a la iglesia"
+          className={TEXTAREA}
         />
 
         {flyerPreview && (
           <div className="flex items-start gap-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] p-2.5">
             <img
               src={flyerPreview}
-              alt="Vista previa del flyer comprimido"
+              alt="Vista previa de la foto elegida"
               className="w-20 h-20 object-cover rounded-md shrink-0"
             />
             <div className="flex-1 min-w-0 space-y-1">
-              <p className="text-sm font-medium text-[var(--ink-primary)]">Flyer adjunto (comprimido para mala señal)</p>
+              <p className="text-sm font-medium text-[var(--ink-primary)]">Foto lista</p>
               <p className="text-sm text-[var(--ink-secondary)]">
-                Opcionalmente transcribe abajo datos clave si el OCR automático aún no está activo en el servidor.
+                Si puedes, escribe arriba lo que dice.
               </p>
               <button
                 type="button"
@@ -754,10 +746,10 @@ export function QuickIntakeHub({
                 aria-label="Tipo operativo opcional"
                 className="min-h-[44px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)] sm:col-span-2"
               >
-                <option value="">Detectar tipo automáticamente</option>
+                <option value="">Tipo de reporte: detectar solo</option>
                 {entityTypes.map((t) => (
                   <option key={t.id} value={t.id}>
-                    {t.label} ({t.default_ttl_hours} h TTL)
+                    {t.label}
                   </option>
                 ))}
               </select>
@@ -765,27 +757,27 @@ export function QuickIntakeHub({
             <input
               value={addressRef}
               onChange={(e) => setAddressRef(e.target.value)}
-              placeholder='Referencia exacta (ej. "detrás de Latitud Cero")'
+              placeholder="Dirección o referencia"
               className="min-h-[44px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)]"
             />
             <input
               value={publicContact}
               onChange={(e) => setPublicContact(e.target.value)}
-              placeholder="WhatsApp / teléfono público del centro (opcional)"
+              placeholder="Teléfono público del centro"
               className="min-h-[44px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)]"
             />
             <textarea
               rows={2}
               value={noteTweet}
               onChange={(e) => setNoteTweet(e.target.value)}
-              placeholder="Texto completo si el post de X viene cortado (note_tweet)"
+              placeholder="Texto completo, si la publicación sale cortada"
               className="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)]"
             />
             <textarea
               rows={2}
               value={ocrText}
               onChange={(e) => setOcrText(e.target.value)}
-              placeholder="Texto leído del flyer (OCR / confirmación manual)"
+              placeholder="Lo que dice la foto o el afiche"
               className="p-2.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)]"
             />
           </div>
@@ -806,20 +798,20 @@ export function QuickIntakeHub({
               className="min-h-[44px] px-3.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm font-medium text-[var(--ink-primary)] inline-flex items-center gap-1.5 cursor-pointer hover:bg-[var(--surface-subtle)]"
             >
               <ImageIcon className="w-4 h-4 text-[var(--accent)]" />
-              Subir flyer
+              Agregar foto o afiche
             </label>
             <button
               type="button"
               onClick={() => setShowExtras((s) => !s)}
               className="min-h-[44px] px-3 text-sm font-medium text-[var(--ink-secondary)] hover:text-[var(--ink-primary)] cursor-pointer"
             >
-              {showExtras ? 'Ocultar campos opcionales' : '+ Detalles opcionales'}
+              {showExtras ? 'Ocultar detalles' : 'Agregar detalles'}
             </button>
           </div>
           <button
             type="submit"
             disabled={submitting}
-            className="min-h-[44px] px-5 rounded-lg bg-[var(--accent)] text-white text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
+            className="min-h-[44px] px-5 rounded-lg bg-[var(--accent)] text-[var(--primary-foreground)] text-sm font-semibold inline-flex items-center gap-2 cursor-pointer disabled:opacity-60"
           >
             <Send className="w-4 h-4" />
             {submitting ? 'Enviando...' : 'Enviar reporte'}
@@ -827,34 +819,30 @@ export function QuickIntakeHub({
         </div>
 
         <p className="text-sm text-[var(--ink-muted)]">
-          Si falta la ciudad o provincia se guarda como «Por confirmar». Los números bancarios personales y cédulas se omiten automáticamente.
+          Di la ciudad o el cantón si lo sabes. Quitamos cédulas y cuentas bancarias, y una persona revisa cada reporte.
         </p>
       </form>
 
       {offlineQueue.length > 0 && (
-        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3.5 flex flex-wrap items-center justify-between gap-2 text-sm text-amber-800 dark:text-amber-200">
-          <span>Tienes {offlineQueue.length} reporte(s) guardados en el dispositivo pendientes de enviar.</span>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--task-inform)] p-4 text-base text-[var(--ink-primary)]">
+          <span>{offlineQueue.length} {offlineQueue.length === 1 ? 'reporte guardado' : 'reportes guardados'} en este dispositivo por enviar.</span>
           <button
             type="button"
             onClick={flushOfflineQueue}
-            className="px-3 py-1.5 rounded-lg bg-amber-600 text-white font-medium cursor-pointer"
+            className={cn(buttonVariants(), 'h-11 cursor-pointer px-4')}
           >
-            Sincronizar ahora
+            Enviar ahora
           </button>
         </div>
       )}
 
-      {error && (
-        <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-700 dark:text-rose-300">
-          {error}
-        </div>
-      )}
-      {feedback && (
-        <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm text-emerald-800 dark:text-emerald-200">
-          {feedback}
-        </div>
-      )}
+      {error && <Notice tone="error">{error}</Notice>}
+      {feedback && <Notice tone="ok">{feedback}</Notice>}
 
+      <details className="space-y-6" open={canCurate || undefined}>
+        <summary className="flex min-h-11 w-fit cursor-pointer items-center text-base font-semibold text-[var(--ink-primary)] underline underline-offset-4">
+          Soy del equipo: revisar reportes
+        </summary>
       <CuratorTokenBar onSessionChange={(session) => setSessionRole(session.authenticated ? session.role : 'public')} />
 
       {/* 3 Public Flows Separation + Phase 2 Notice */}
@@ -934,7 +922,7 @@ export function QuickIntakeHub({
         <button
           type="button"
           onClick={reviewNextItem}
-          className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-white text-sm font-semibold cursor-pointer"
+          className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-[var(--primary-foreground)] text-sm font-semibold cursor-pointer"
         >
           Revisar siguiente
         </button>
@@ -1289,7 +1277,7 @@ export function QuickIntakeHub({
                       type="button"
                       disabled={activePanel.submitting}
                       onClick={confirmPendingAction}
-                      className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
+                      className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-[var(--primary-foreground)] text-sm font-semibold cursor-pointer disabled:opacity-60"
                     >
                       {activePanel.submitting ? 'Guardando...' : `Confirmar «${activePanel.action.label}»`}
                     </button>
@@ -1350,6 +1338,12 @@ export function QuickIntakeHub({
           </div>
         </div>
       )}
-    </section>
+        {onOpenOntology && (
+          <Button variant="link" className="h-11 cursor-pointer px-0" onClick={onOpenOntology}>
+            Configurar tipos y acciones
+          </Button>
+        )}
+      </details>
+    </div>
   );
 }

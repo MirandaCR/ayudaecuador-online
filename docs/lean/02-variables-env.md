@@ -14,12 +14,16 @@ Ningún secreto va en Git ni en el código. Copia `.env.example` a `.env` local 
 - `VITE_GOOGLE_MAPS_API_KEY` (recomendada, cliente): clave pública restringida por dominio.
 - `GEMINI_API_KEY` (opcional, servidor): triaje asistido; nunca auto-aprueba reportes.
 
+## Datos en vivo
+
+- `LIVE_SOURCES` (opcional, servidor): `off` apaga las consultas a OMM/INAMHI, NOAA, Open-Meteo y USGS. Sin la variable, `GET /api/v1/live` las consulta con copia en memoria. Ninguna pide clave; el plan gratuito de Open-Meteo es solo para uso no comercial.
+
 ## Seguridad y recibos
 
 - `LOPDP_HMAC_KEY` (recomendada, servidor): 64 hex chars (`openssl rand -hex 32`) para auditoría.
 - `RECEIPT_SIGNING_KEY` (recomendada, servidor): firma recibos encadenados de voluntarios.
 - `LOPDP_DPO_EMAIL` (opcional, servidor): contacto institucional para solicitudes ARCO+.
-- `CURATOR_TOKENS` (recomendada, servidor): hashes SHA-256 de tokens de curación (`rol:hash`). El cliente ya no autoriza con `actor_role`.
+- `CURATOR_TOKENS` (recomendada, servidor): hashes SHA-256 de tokens de curación (`rol:hash`). Roles: `super_admin`, `coordinator`, `official_media`, `field_reporter` y `center_admin`. Sin esta variable nadie puede moderar ni validar: la API ignora el `actor_role` que envíe el cliente.
 - `SESSION_SECRET` (opcional, servidor): firma la cookie HttpOnly de sesión de curador.
 
 ## Paquidermus, QR e Instatic

@@ -6,6 +6,7 @@ export type ActorRole =
   | 'field_reporter'
   | 'official_media'
   | 'coordinator'
+  | 'center_admin'
   | 'super_admin';
 
 export const CURATOR_ROLES: ReadonlySet<ActorRole> = new Set([
@@ -15,9 +16,20 @@ export const CURATOR_ROLES: ReadonlySet<ActorRole> = new Set([
   'field_reporter',
 ]);
 
+/** Roles que pueden recibir una credencial. `center_admin` se autentica, pero no cura contenido. */
+const CREDENTIAL_ROLES: ReadonlySet<ActorRole> = new Set([...CURATOR_ROLES, 'center_admin']);
+
 export const ONTOLOGY_ADMIN_ROLES: ReadonlySet<ActorRole> = new Set([
   'super_admin',
   'coordinator',
+]);
+
+/** Quienes mueven o reciben entregas. `official_media` publica, pero no opera donaciones. */
+export const DELIVERY_ROLES: ReadonlySet<ActorRole> = new Set([
+  'super_admin',
+  'coordinator',
+  'center_admin',
+  'field_reporter',
 ]);
 
 const COOKIE_NAME = 'ayudaec_curator';
@@ -51,7 +63,7 @@ function timingSafeEqualHex(a: string, b: string): boolean {
 
 function parseRole(raw: string): ActorRole | null {
   const role = raw.trim() as ActorRole;
-  if (CURATOR_ROLES.has(role)) return role;
+  if (CREDENTIAL_ROLES.has(role)) return role;
   return null;
 }
 
@@ -94,7 +106,7 @@ function readSession(token: string, secret: string): SessionPayload | null {
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
     const parsed = JSON.parse(Buffer.from(body, 'base64url').toString('utf8')) as SessionPayload;
-    if (!parsed?.role || !CURATOR_ROLES.has(parsed.role)) return null;
+    if (!parsed?.role || !CREDENTIAL_ROLES.has(parsed.role)) return null;
     if (!parsed.token_hash || !/^[a-f0-9]{64}$/.test(parsed.token_hash)) return null;
     if (!Number.isFinite(parsed.exp) || parsed.exp < Date.now()) return null;
     return parsed;
@@ -119,15 +131,19 @@ function readCookie(req: Request, name: string): string | null {
   return null;
 }
 
-function bearerToken(req: Request): string | null {
+/**
+ * La mensajería usa Authorization para la identidad del remitente, así que la
+ * credencial de curador puede llegar a la vez en X-Curator-Token.
+ */
+function credentialCandidates(req: Request): string[] {
+  const out: string[] = [];
   const header = req.headers.authorization;
   if (typeof header === 'string' && header.toLowerCase().startsWith('bearer ')) {
-    const token = header.slice(7).trim();
-    return token || null;
+    out.push(header.slice(7).trim());
   }
   const alt = req.headers['x-curator-token'];
-  if (typeof alt === 'string' && alt.trim()) return alt.trim();
-  return null;
+  if (typeof alt === 'string') out.push(alt.trim());
+  return out.filter(Boolean);
 }
 
 export function resolveRoleFromToken(rawToken: string): ActorRole | null {
@@ -151,8 +167,7 @@ export interface ResolvedActor {
  * Client-supplied actor_role in body or query is ignored.
  */
 export function resolveActor(req: Request): ResolvedActor {
-  const token = bearerToken(req);
-  if (token) {
+  for (const token of credentialCandidates(req)) {
     const role = resolveRoleFromToken(token);
     if (role) return { role, authenticated: true, source: 'bearer' };
   }
@@ -193,6 +208,21 @@ export function requireOntologyAdmin(req: Request, res: Response): ResolvedActor
   if (!actor.authenticated || !isOntologyAdminRole(actor.role)) {
     res.status(actor.authenticated ? 403 : 401).json({
       error: 'Se requiere credencial de Coordinador o Super Admin. El rol declarado por el cliente no autoriza esta acción.',
+    });
+    return null;
+  }
+  return actor;
+}
+
+export function isDeliveryTeam(actor: ResolvedActor): boolean {
+  return actor.authenticated && DELIVERY_ROLES.has(actor.role);
+}
+
+export function requireDeliveryTeam(req: Request, res: Response): ResolvedActor | null {
+  const actor = resolveActor(req);
+  if (!isDeliveryTeam(actor)) {
+    res.status(actor.authenticated ? 403 : 401).json({
+      error: 'Se requiere la credencial del equipo de entregas para cambiar el estado de una donación.',
     });
     return null;
   }

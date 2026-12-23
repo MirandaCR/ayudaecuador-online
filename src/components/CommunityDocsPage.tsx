@@ -194,7 +194,7 @@ const REPO_TREE = `/
 │   └── editorialStore.ts            # Emergencias validadas y fact-checking SHA-256
 ├── src/components/
 │   ├── SiteDeckPreview.tsx          # Mapa y directorio ciudadano
-│   ├── DonorPortalSection.tsx       # Donaciones y QR imprimibles
+│   ├── donate/                      # Donar, etiqueta QR y seguimiento
 │   ├── TacticalNewsPanel.tsx        # RSS oficial + emergencias + verificaciones
 │   ├── FactCheckDesk.tsx            # Mesa editorial anti-desinformación
 │   ├── ReunificationPhase2Deck.tsx  # Personas y mascotas (aislado)

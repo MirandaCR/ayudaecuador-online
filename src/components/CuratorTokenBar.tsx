@@ -74,21 +74,21 @@ export function CuratorTokenBar({
       <label className="flex-1 min-w-[16rem] space-y-1 text-sm text-[var(--ink-secondary)]">
         <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
           <KeyRound className="w-4 h-4 text-[var(--accent)]" aria-hidden="true" />
-          Token de curador
+          Credencial del equipo
         </span>
         <input
           type="password"
           autoComplete="off"
           value={token}
           onChange={(e) => setToken(e.target.value)}
-          placeholder="Pega el token; el rol del selector visual ya no autoriza"
+          placeholder="Pega aquí tu credencial"
           className="w-full min-h-[44px] px-3 rounded-lg border border-[var(--border-hairline)] bg-[var(--surface-canvas)] text-sm text-[var(--ink-primary)]"
         />
       </label>
       <button
         type="submit"
         disabled={busy}
-        className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-white text-sm font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
+        className="min-h-[44px] px-4 rounded-lg bg-[var(--accent)] text-[var(--primary-foreground)] text-sm font-semibold cursor-pointer disabled:opacity-60 whitespace-nowrap"
       >
         {busy ? 'Validando...' : 'Activar credencial'}
       </button>

@@ -1,5 +1,8 @@
 const TOKEN_KEY = 'ayudaec_curator_token';
 
+/** Se emite al abrir o cerrar la sesión para que toda la app relea el rol verificado. */
+export const CURATOR_SESSION_EVENT = 'ayudaec:curator-session';
+
 export function readCuratorToken(): string {
   try {
     return sessionStorage.getItem(TOKEN_KEY) || '';
@@ -25,12 +28,21 @@ export function curatorAuthHeaders(extra?: Record<string, string>): Record<strin
   return headers;
 }
 
+/** Igual que curatorAuthHeaders, pero deja libre Authorization para la identidad de mensajería. */
+export function curatorTokenHeaders(extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = { ...(extra || {}) };
+  const token = readCuratorToken();
+  if (token) headers['X-Curator-Token'] = token;
+  return headers;
+}
+
 export async function openCuratorSession(token: string): Promise<{ ok: boolean; role?: string; error?: string }> {
   const clean = token.trim();
   try {
     if (!clean) {
       writeCuratorToken('');
       await fetch('/api/v1/auth/logout', { method: 'POST' });
+      window.dispatchEvent(new Event(CURATOR_SESSION_EVENT));
       return { ok: true };
     }
     const res = await fetch('/api/v1/auth/curator-session', {
@@ -41,6 +53,7 @@ export async function openCuratorSession(token: string): Promise<{ ok: boolean; 
     const body = await res.json().catch(() => ({}));
     if (!res.ok) return { ok: false, error: body.error || 'Token de curador inválido.' };
     writeCuratorToken(clean);
+    window.dispatchEvent(new Event(CURATOR_SESSION_EVENT));
     return { ok: true, role: body.role };
   } catch {
     return { ok: false, error: 'No se pudo validar el token por un fallo de red.' };

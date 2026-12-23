@@ -5,12 +5,18 @@ import {
   Copy,
   Download,
   ExternalLink,
-  Plus,
   QrCode,
   ShieldCheck,
   X,
 } from 'lucide-react';
+import { Button, buttonVariants } from '@/components/ui/button';
+import { cn } from '@/lib/utils';
+import { FIELD, LABEL, TEXTAREA } from '../lib/formStyles';
 import ListSkeleton from './shell/ListSkeleton';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
+import PillTabs from './shell/PillTabs';
+import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
 import { ECUADOR_PROVINCES } from '../types/sitedeck';
 
@@ -107,10 +113,24 @@ const FLAG_LABELS: Record<string, string> = {
 };
 
 const STATUS_LABELS: Record<SourceRecordClient['verification_status'], string> = {
-  verificada: 'Verificada',
-  cuarentena_no_verificada: 'En cuarentena (no verificada)',
+  verificada: 'Confirmada',
+  cuarentena_no_verificada: 'Sin confirmar',
   duplicado_posible: 'Posible duplicado',
-  revocada: 'Revocada',
+  revocada: 'Retirada',
+};
+
+const STATUS_TONE: Record<SourceRecordClient['verification_status'], string> = {
+  verificada: 'text-[var(--accent-ink)]',
+  cuarentena_no_verificada: 'text-[var(--alert-orange)]',
+  duplicado_posible: 'text-[var(--alert-orange)]',
+  revocada: 'text-[var(--alert-red)]',
+};
+
+const TIER_LABELS: Record<number, string> = {
+  1: 'Institución del Estado',
+  2: 'Gobierno local',
+  3: 'Cámara u organización',
+  4: 'Sin respaldo',
 };
 
 function sanitizeSvg(svg: string): string {
@@ -227,7 +247,7 @@ export default function SourceRepositoryHub({
     setNotice('');
     const res = await fetch('/api/v1/sources', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         title: newTitle,
         issuer_name: newIssuer,
@@ -237,7 +257,6 @@ export default function SourceRepositoryHub({
         address_summary: newAddr,
         items_summary: newItems,
         source_url: newUrl || null,
-        actor_role: activeRole,
       }),
     });
     const d = (await res.json()) as { source?: SourceRecordClient; duplicate_detected?: boolean; error?: string };
@@ -266,10 +285,9 @@ export default function SourceRepositoryHub({
     setNotice('');
     const res = await fetch(`/api/v1/sources/${encodeURIComponent(reviewTarget.code)}/review`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
       body: JSON.stringify({
         action: reviewAction,
-        actor_role: activeRole,
         reason: reviewReason,
         new_tier: reviewAction === 'approve' ? reviewTier : undefined,
       }),
@@ -303,93 +321,23 @@ export default function SourceRepositoryHub({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-[var(--border-hairline)] pb-5">
-        <div className="space-y-1.5 max-w-2xl">
-          <p className="text-xs font-medium text-[var(--accent-ink)]">
-            Cada fuente con su nivel de confianza y su evidencia
-          </p>
-          <h2 className="text-2xl font-bold tracking-tight text-[var(--ink-primary)]">
-            Repositorio de fuentes oficiales y cuarentena antifraude
-          </h2>
-          <p className="text-sm text-[var(--ink-muted)] leading-relaxed">
-            Priorizamos Estado Nacional y Asamblea Nacional (Nivel 1, peso 100). Los afiches sin respaldo entran en cuarentena sin teléfonos ni cuentas bancarias públicas.
-          </p>
-        </div>
+      <PageIntro title="De dónde sale la información" picture="noticia">
+        Cada centro y cada alerta tiene una fuente. Las que no pudimos confirmar quedan aparte, sin teléfonos ni cuentas bancarias.
+      </PageIntro>
 
-        <div className="flex flex-wrap items-center gap-2 shrink-0 text-xs">
-          <a
-            href="/api/v1/sources/export.lnd"
-            target="_blank"
-            rel="noreferrer"
-            className="nb-btn px-3 py-2 inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            <Download className="w-3.5 h-3.5" aria-hidden="true" />
-            Exportar .lnd
-          </a>
-          <a
-            href="/api/v1/portable/schema.sql"
-            target="_blank"
-            rel="noreferrer"
-            className="nb-btn px-3 py-2 inline-flex items-center gap-1.5 whitespace-nowrap"
-          >
-            SQL portable
-          </a>
-        </div>
-      </div>
+      {notice && <Notice tone="info">{notice}</Notice>}
 
-      {notice && (
-        <div role="status" className="surface-tinted px-4 py-3 rounded-xl text-xs">
-          {notice}
-        </div>
-      )}
-
-      <div role="tablist" aria-label="Bandejas de fuentes" className="seg-bar flex flex-wrap gap-1 w-fit">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'verified'}
-          onClick={() => setTab('verified')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-            tab === 'verified' ? 'seg-btn-active' : 'seg-btn-idle'
-          }`}
-        >
-          Verificadas ({counts.verified})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'quarantine'}
-          onClick={() => setTab('quarantine')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-            tab === 'quarantine' ? 'seg-btn-active' : 'seg-btn-idle'
-          }`}
-        >
-          Cuarentena Manabí / redes ({counts.quarantined + counts.duplicates + counts.revoked})
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'submit'}
-          onClick={() => setTab('submit')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap inline-flex items-center gap-1 ${
-            tab === 'submit' ? 'seg-btn-active' : 'seg-btn-idle'
-          }`}
-        >
-          <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-          Registrar fuente
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === 'ops'}
-          onClick={() => setTab('ops')}
-          className={`px-3.5 py-1.5 text-xs font-medium rounded-md cursor-pointer whitespace-nowrap ${
-            tab === 'ops' ? 'seg-btn-active' : 'seg-btn-idle'
-          }`}
-        >
-          Motor QR y cuota IA
-        </button>
-      </div>
+      <PillTabs
+        label="Fuentes"
+        active={tab}
+        onSelect={setTab}
+        tabs={[
+          { id: 'verified', label: `Confirmadas (${counts.verified})` },
+          { id: 'quarantine', label: `Sin confirmar (${counts.quarantined + counts.duplicates + counts.revoked})` },
+          { id: 'submit', label: 'Proponer una fuente' },
+          ...(activeRole === 'public' ? [] : [{ id: 'ops' as const, label: 'Códigos QR y uso de IA' }]),
+        ]}
+      />
 
       {loading && !sources.length && (
         <ListSkeleton label="Cargando repositorio de fuentes" className="space-y-3" rowClassName="surface-panel space-y-2 p-5" />
@@ -398,14 +346,14 @@ export default function SourceRepositoryHub({
       {(tab === 'verified' || tab === 'quarantine') && (
         <div className="space-y-4">
           {tab === 'quarantine' && (
-            <div className="surface-panel p-4 flex items-start gap-3 text-xs text-[var(--ink-secondary)]">
-              <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" aria-hidden="true" />
+            <div className="flex items-start gap-3 rounded-2xl bg-[var(--task-need)] p-5 text-base text-[var(--ink-primary)]">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-1" aria-hidden="true" />
               <div className="space-y-1">
                 <p className="font-semibold text-[var(--ink-primary)]">
-                  Afiches del collage de Manabí marcados como «DATOS NO VERIFICADOS»
+                  No uses estos datos para donar ni para viajar
                 </p>
                 <p className="leading-relaxed">
-                  Todos los teléfonos personales, cédulas y cuentas bancarias fueron redactados. La alerta de <strong>San Agustín</strong> (niños con fiebre y vía cerrada) se priorizó arriba para verificación urgente con ECU 911 / MSP.
+                  Son afiches y publicaciones que circulan en redes. Quitamos teléfonos, cédulas y cuentas bancarias mientras se confirman.
                 </p>
               </div>
             </div>
@@ -413,95 +361,49 @@ export default function SourceRepositoryHub({
 
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {(tab === 'verified' ? verifiedList : quarantineList).map((s) => (
-              <article
-                key={s.code}
-                className="surface-panel p-5 flex flex-col justify-between gap-4"
-              >
-                <div className="space-y-2">
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)]">
-                    <span className="font-mono">
-                      {s.code} · Nivel {s.trust_tier} (peso {s.trust_weight})
-                    </span>
-                    <span
-                      className={
-                        s.verification_status === 'verificada'
-                          ? 'font-semibold text-[var(--accent-ink)]'
-                          : s.verification_status === 'revocada'
-                            ? 'font-semibold text-red-700'
-                            : 'font-semibold text-amber-700'
-                      }
+              <article key={s.code} className="flex flex-col rounded-2xl bg-[var(--surface-panel)] p-5 sm:p-6">
+                <p className={`text-sm font-bold ${STATUS_TONE[s.verification_status]}`}>{STATUS_LABELS[s.verification_status]}</p>
+                <h3 className="mt-1 text-lg font-bold leading-snug text-[var(--ink-primary)]">{s.title}</h3>
+                <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+                  {TIER_LABELS[s.trust_tier]}: {s.issuer_name}. {s.province === s.canton ? s.province : `${s.canton}, ${s.province}`}
+                </p>
+                <p className="mt-3 text-base leading-relaxed text-[var(--ink-secondary)]">{s.address_summary}</p>
+                {s.items_summary && <p className="mt-1 text-base leading-relaxed text-[var(--ink-secondary)]">{s.items_summary}</p>}
+                {s.redacted_flags.length > 0 && (
+                  <p className="mt-3 text-sm font-semibold leading-relaxed text-[var(--alert-orange)]">
+                    {s.redacted_flags.map((f) => FLAG_LABELS[f] || f).join(', ')}
+                    {s.duplicate_of_code ? ` (se parece a ${s.duplicate_of_code})` : ''}
+                  </p>
+                )}
+                <div className="mt-auto flex flex-wrap items-center gap-2 pt-5">
+                  {(s.media_ref || s.source_url) && (
+                    <a
+                      href={s.media_ref || s.source_url || undefined}
+                      target="_blank"
+                      rel="noreferrer"
+                      aria-label={`Ver la fuente: ${s.title}`}
+                      className={cn(buttonVariants(), 'h-11 px-4')}
                     >
-                      {STATUS_LABELS[s.verification_status]}
-                    </span>
-                  </div>
-
-                  <h3 className="text-base font-semibold text-[var(--ink-primary)] leading-snug">
-                    {s.title}
-                  </h3>
-                  <p className="text-xs text-[var(--ink-muted)]">
-                    {s.issuer_name} · {s.province} ({s.canton})
-                  </p>
-                  <p className="text-xs text-[var(--ink-secondary)] leading-relaxed">
-                    {s.address_summary}
-                  </p>
-                  <p className="text-xs text-[var(--ink-muted)] leading-relaxed">
-                    {s.items_summary}
-                  </p>
-
-                  {s.redacted_flags.length > 0 && (
-                    <p className="text-[11px] text-amber-800 dark:text-amber-300 leading-relaxed">
-                      Alertas: {s.redacted_flags.map((f) => FLAG_LABELS[f] || f).join(' · ')}
-                      {s.duplicate_of_code ? ` (ref. ${s.duplicate_of_code})` : ''}
-                    </p>
+                      Ver la fuente
+                      <ExternalLink aria-hidden="true" />
+                    </a>
                   )}
-
-                  <p className="font-mono text-[10px] text-[var(--ink-muted)] truncate">
-                    SHA-256: {s.evidence_sha256}
-                  </p>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[var(--border-hairline)] text-xs">
-                  <button
-                    type="button"
-                    onClick={() => void openQrVerifier(s.code)}
-                    className="nb-btn nb-btn-primary px-3 py-1.5 text-[11px] inline-flex items-center gap-1.5 cursor-pointer"
-                  >
-                    <QrCode className="w-3.5 h-3.5" aria-hidden="true" />
-                    QR verificador
-                  </button>
-                  <button
-                    type="button"
+                  <Button variant="outline" className="h-11 cursor-pointer px-4" aria-label={`Código QR de ${s.title}`} onClick={() => void openQrVerifier(s.code)}>
+                    <QrCode aria-hidden="true" />
+                    Código QR
+                  </Button>
+                  <Button
+                    variant="ghost"
+                    className="h-11 cursor-pointer px-4"
+                    aria-label={`${canReview ? 'Revisar' : 'Ver historial de'} ${s.title}`}
                     onClick={() => {
                       setReviewTarget(s);
                       setReviewAction(s.verification_status === 'verificada' ? 'revoke' : 'approve');
                       setReviewTier(s.title.includes('Prefectura') ? 2 : 3);
                     }}
-                    className="nb-btn px-3 py-1.5 text-[11px] cursor-pointer"
                   >
-                    {canReview ? 'Revisar / dictaminar' : 'Ver auditoría'}
-                  </button>
-                  {s.media_ref && (
-                    <a
-                      href={s.media_ref}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-[var(--accent-ink)] underline underline-offset-2 inline-flex items-center gap-1 ml-auto"
-                    >
-                      Ver evidencia
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    </a>
-                  )}
-                  {!s.media_ref && s.source_url && (
-                    <a
-                      href={s.source_url}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-[11px] text-[var(--accent-ink)] underline underline-offset-2 inline-flex items-center gap-1 ml-auto"
-                    >
-                      Abrir fuente
-                      <ExternalLink className="w-3 h-3" aria-hidden="true" />
-                    </a>
-                  )}
+                    {canReview ? 'Revisar' : 'Historial'}
+                  </Button>
                 </div>
               </article>
             ))}
@@ -510,27 +412,27 @@ export default function SourceRepositoryHub({
       )}
 
       {tab === 'submit' && (
-        <form onSubmit={handleSubmitSource} className="surface-panel p-5 sm:p-6 space-y-4">
+        <form onSubmit={handleSubmitSource} className="space-y-6">
           <div className="space-y-1">
-            <h3 className="text-base font-semibold text-[var(--ink-primary)]">
-              Ingestar nueva fuente (post de X, imagen oficial, PDF o reporte)
+            <h3 className="text-2xl font-extrabold tracking-tight text-[var(--ink-primary)]">
+              Propón una fuente
             </h3>
-            <p className="text-xs text-[var(--ink-muted)]">
-              Los teléfonos, cédulas y cuentas bancarias se redactan automáticamente antes de guardar. Todo ingreso ciudadano entra en Nivel 4 (cuarentena) hasta validación humana.
+            <p className="max-w-prose text-base text-[var(--ink-secondary)]">
+              Una publicación, un afiche o un PDF. Quitamos teléfonos, cédulas y cuentas antes de guardarla, y alguien del equipo la revisa.
             </p>
           </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-            <label className="space-y-1">
-              <span>Título descriptivo *</span>
-              <input required value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Ej. Punto oficial GAD cantonal..." className="nb-input w-full px-3 py-2" />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-5">
+            <label className={LABEL}>
+              <span>Título descriptivo</span>
+              <input required value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Ej. Punto oficial GAD cantonal..." className={FIELD} />
             </label>
-            <label className="space-y-1">
-              <span>Institución / emisor *</span>
-              <input required value={newIssuer} onChange={(e) => setNewIssuer(e.target.value)} placeholder="Ej. Asamblea Nacional / Municipio / Cuenta X" className="nb-input w-full px-3 py-2" />
+            <label className={LABEL}>
+              <span>Institución / emisor</span>
+              <input required value={newIssuer} onChange={(e) => setNewIssuer(e.target.value)} placeholder="Ej. Asamblea Nacional / Municipio / Cuenta X" className={FIELD} />
             </label>
-            <label className="space-y-1">
+            <label className={LABEL}>
               <span>Tipo de origen</span>
-              <select value={newKind} onChange={(e) => setNewKind(e.target.value)} className="nb-input w-full px-3 py-2">
+              <select value={newKind} onChange={(e) => setNewKind(e.target.value)} className={FIELD}>
                 <option value="post_x">Post oficial en X / Twitter</option>
                 <option value="imagen_oficial">Imagen / afiche oficial</option>
                 <option value="pdf_oficial">PDF oficial (.gob.ec)</option>
@@ -538,37 +440,35 @@ export default function SourceRepositoryHub({
                 <option value="medio_privado">Medio de comunicación</option>
               </select>
             </label>
-            <label className="space-y-1">
+            <label className={LABEL}>
               <span>Provincia</span>
-              <select value={newProvince} onChange={(e) => setNewProvince(e.target.value)} className="nb-input w-full px-3 py-2">
+              <select value={newProvince} onChange={(e) => setNewProvince(e.target.value)} className={FIELD}>
                 <option value="Nacional">Nacional</option>
                 {ECUADOR_PROVINCES.map((p) => (
                   <option key={p} value={p}>{p}</option>
                 ))}
               </select>
             </label>
-            <label className="space-y-1">
+            <label className={LABEL}>
               <span>Cantón / sector</span>
-              <input value={newCanton} onChange={(e) => setNewCanton(e.target.value)} placeholder="Ej. San Vicente / Portoviejo" className="nb-input w-full px-3 py-2" />
+              <input value={newCanton} onChange={(e) => setNewCanton(e.target.value)} placeholder="Ej. San Vicente / Portoviejo" className={FIELD} />
             </label>
-            <label className="space-y-1">
+            <label className={LABEL}>
               <span>Enlace HTTPS de respaldo (opcional)</span>
-              <input type="url" value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="https://..." className="nb-input w-full px-3 py-2" />
+              <input type="url" value={newUrl} onChange={(e) => setNewUrl(e.target.value)} placeholder="https://..." className={FIELD} />
             </label>
           </div>
-          <label className="block space-y-1 text-xs">
-            <span>Dirección o resumen del reporte *</span>
-            <textarea required rows={2} value={newAddr} onChange={(e) => setNewAddr(e.target.value)} placeholder="Ubicación y horario; evita incluir teléfonos personales..." className="nb-input w-full px-3 py-2" />
+          <label className={LABEL}>
+            <span>Dirección o resumen del reporte</span>
+            <textarea required rows={2} value={newAddr} onChange={(e) => setNewAddr(e.target.value)} placeholder="Ubicación y horario; evita incluir teléfonos personales..." className={TEXTAREA} />
           </label>
-          <label className="block space-y-1 text-xs">
+          <label className={LABEL}>
             <span>Insumos aceptados o urgencia (opcional)</span>
-            <input value={newItems} onChange={(e) => setNewItems(e.target.value)} placeholder="Agua, alimentos, rescate..." className="nb-input w-full px-3 py-2" />
+            <input value={newItems} onChange={(e) => setNewItems(e.target.value)} placeholder="Agua, alimentos, rescate..." className={FIELD} />
           </label>
-          <div className="flex justify-end">
-            <button type="submit" className="nb-btn nb-btn-primary px-4 py-2 text-xs cursor-pointer">
-              Registrar y proteger evidencia
-            </button>
-          </div>
+          <Button type="submit" className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold">
+            Enviar fuente
+          </Button>
         </form>
       )}
 
@@ -724,7 +624,7 @@ export default function SourceRepositoryHub({
               </form>
             ) : (
               <p className="surface-tinted px-3.5 py-2 rounded-lg">
-                Para aprobar, fusionar duplicados o revocar fuentes, cambia la vista superior a <strong>Coordinador</strong>, <strong>Periodista verificado</strong> o <strong>Super admin</strong>.
+                Solo el equipo con credencial puede aprobar o retirar una fuente.
               </p>
             )}
 
@@ -807,6 +707,20 @@ export default function SourceRepositoryHub({
           </div>
         </div>
       )}
+
+      <details>
+        <summary className="flex min-h-11 w-fit cursor-pointer items-center text-base font-semibold text-[var(--ink-primary)] underline underline-offset-4">
+          Descargar los datos
+        </summary>
+        <div className="flex flex-wrap gap-x-6">
+          <a href="/api/v1/sources/export.lnd" target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-base text-[var(--accent-ink)] underline underline-offset-4">
+            Fuentes (.lnd)
+          </a>
+          <a href="/api/v1/portable/schema.sql" target="_blank" rel="noreferrer" className="inline-flex min-h-11 items-center text-base text-[var(--accent-ink)] underline underline-offset-4">
+            Estructura de la base (SQL)
+          </a>
+        </div>
+      </details>
     </div>
   );
 }

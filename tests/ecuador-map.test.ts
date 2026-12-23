@@ -1,7 +1,7 @@
 ﻿import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
-  ECUADOR_MAP_VIEWBOX, GALAPAGOS_INSET, PROVINCE_SHAPES, projectLatLng,
+  ECUADOR_MAP_VIEWBOX, GALAPAGOS_INSET, PROVINCE_SHAPES, focusProvince, projectLatLng,
 } from '../src/data/ecuadorProvinces.ts';
 import { OFFICIAL_ASAMBLEA_CENTERS } from '../src/data/officialAsambleaCenters.ts';
 import { OFFICIAL_MTDH_CENTERS } from '../src/data/officialMtdhCenters.ts';
@@ -69,5 +69,18 @@ describe('mapa provincial de Ecuador', () => {
       if (distance > 6) errors.push(center.slug + ' (' + distance.toFixed(1) + ' px)');
     }
     assert.deepEqual(errors, []);
+  });
+
+  it('acerca cada provincia, centrada y completa dentro del mapa', () => {
+    assert.deepEqual(focusProvince(''), { scale: 1, x: 0, y: 0 });
+    for (const { name, d } of PROVINCE_SHAPES) {
+      const { scale, x, y } = focusProvince(name);
+      assert.ok(scale > 1, name);
+      const points = polygons(d).flat().map(([px, py]) => [px * scale + x, py * scale + y]);
+      for (const [px, py] of points) {
+        assert.ok(px >= 0 && px <= ECUADOR_MAP_VIEWBOX.width, name);
+        assert.ok(py >= 0 && py <= ECUADOR_MAP_VIEWBOX.height, name);
+      }
+    }
   });
 });

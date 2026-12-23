@@ -1,20 +1,16 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
-import {
-  CheckCircle2,
-  ClipboardList,
-  CloudOff,
-  Cpu,
-  RefreshCw,
-  ShieldCheck,
-  UserPlus,
-  Users,
-  Wifi,
-  XCircle,
-} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { CloudOff, RefreshCw } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { curatorAuthHeaders } from '../lib/curatorSession';
 import type { TacticalRoleId } from '../data/tacticalCatalog';
 import { ECUADOR_PROVINCES, type PreviewCenter } from '../types/sitedeck';
+import { CHIP, FIELD, HINT, LABEL, PICTURE_OPTION, TEXTAREA } from '../lib/formStyles';
 import WorkerClientHub from './WorkerClientHub';
+import Pictogram, { type PictogramName } from './illustrations/Pictogram';
 import ListSkeleton from './shell/ListSkeleton';
+import Notice from './shell/Notice';
+import PageIntro from './shell/PageIntro';
+import PillTabs from './shell/PillTabs';
 
 type VolunteerSubTab = 'log' | 'register' | 'directory' | 'worker';
 
@@ -104,34 +100,34 @@ const VERIFIER_ROLES = new Set<TacticalRoleId>([
   'official_media',
 ]);
 
-const SKILL_OPTIONS: Array<{ id: VolunteerSkill; label: string }> = [
-  { id: 'logistica', label: 'Logística y acopio' },
-  { id: 'primeros_auxilios', label: 'Primeros auxilios' },
-  { id: 'rescate', label: 'Rescate y campo' },
-  { id: 'transporte', label: 'Transporte / 4x4' },
-  { id: 'soporte_ti', label: 'Soporte técnico / datos' },
-  { id: 'comunicacion', label: 'Radio / comunicación' },
-  { id: 'verificacion', label: 'Verificación de fuentes' },
-  { id: 'veterinaria', label: 'Atención veterinaria' },
-  { id: 'salud_mental', label: 'Acompañamiento psicosocial' },
-  { id: 'cocina_albergue', label: 'Cocina y albergues' },
+const SKILL_OPTIONS: Array<{ id: VolunteerSkill; label: string; picture: PictogramName }> = [
+  { id: 'logistica', label: 'Clasificar y cargar', picture: 'donacion' },
+  { id: 'primeros_auxilios', label: 'Primeros auxilios', picture: 'medicina' },
+  { id: 'rescate', label: 'Rescate', picture: 'salvavidas' },
+  { id: 'transporte', label: 'Transporte', picture: 'camioneta' },
+  { id: 'soporte_ti', label: 'Computación y datos', picture: 'monitoreo' },
+  { id: 'comunicacion', label: 'Radio y comunicación', picture: 'radio' },
+  { id: 'verificacion', label: 'Verificar noticias', picture: 'lupa' },
+  { id: 'veterinaria', label: 'Cuidar animales', picture: 'mascota' },
+  { id: 'salud_mental', label: 'Acompañar y escuchar', picture: 'apoyo' },
+  { id: 'cocina_albergue', label: 'Cocina y albergues', picture: 'olla' },
 ];
 
 const AVAILABILITY_LABELS: Record<VolunteerAvailability, string> = {
-  inmediata: 'Disponibilidad inmediata',
+  inmediata: 'Ahora mismo',
   fines_de_semana: 'Fines de semana',
-  turnos_nocturnos: 'Turnos nocturnos',
-  remoto: 'Apoyo remoto / datos',
+  turnos_nocturnos: 'En la noche',
+  remoto: 'Desde casa',
 };
 
 const ACTIVITY_OPTIONS: Array<{ id: ActivityCategory; label: string }> = [
   { id: 'entrega_insumos', label: 'Entrega de insumos' },
-  { id: 'registro_centro', label: 'Actualización de centro' },
-  { id: 'apoyo_medico', label: 'Apoyo médico / triaje' },
-  { id: 'rescate_apoyo', label: 'Apoyo a brigada de rescate' },
-  { id: 'verificacion_campo', label: 'Verificación en terreno' },
-  { id: 'soporte_tecnico', label: 'Soporte TI / mapas / RSS' },
-  { id: 'tarea_equipo_voluntario', label: 'Aporte con PC o móvil' },
+  { id: 'registro_centro', label: 'Datos de un centro' },
+  { id: 'apoyo_medico', label: 'Apoyo médico' },
+  { id: 'rescate_apoyo', label: 'Apoyo a rescate' },
+  { id: 'verificacion_campo', label: 'Verificar en el lugar' },
+  { id: 'soporte_tecnico', label: 'Computación y mapas' },
+  { id: 'tarea_equipo_voluntario', label: 'Ayuda desde casa' },
   { id: 'traslado', label: 'Traslado de carga' },
   { id: 'otro', label: 'Otra actividad' },
 ];
@@ -143,6 +139,12 @@ const ACTIVITY_LABEL_MAP = Object.fromEntries(
 const SKILL_LABEL_MAP = Object.fromEntries(
   SKILL_OPTIONS.map((s) => [s.id, s.label])
 ) as Record<VolunteerSkill, string>;
+
+const ACTIVITY_STATUS: Record<VolunteerActivityRecord['status'], string> = {
+  pendiente_verificacion: 'por revisar',
+  verificado: 'validadas',
+  rechazado: 'rechazadas',
+};
 
 function makeIdempotencyKey(prefix: string): string {
   const rand =
@@ -236,12 +238,18 @@ export default function VolunteersHub({
 
   // Registration form
   const [fullName, setFullName] = useState('');
-  const [regProvince, setRegProvince] = useState('Pichincha');
+  const [regProvince, setRegProvince] = useState('');
   const [regCanton, setRegCanton] = useState('');
   const [regOrg, setRegOrg] = useState('');
   const [regAvailability, setRegAvailability] = useState<VolunteerAvailability>('inmediata');
   const [regContact, setRegContact] = useState('');
-  const [regSkills, setRegSkills] = useState<VolunteerSkill[]>(['logistica']);
+  const [regSkills, setRegSkills] = useState<VolunteerSkill[]>([]);
+  const [registeredCode, setRegisteredCode] = useState('');
+  const resultRef = useRef<HTMLHeadingElement>(null);
+
+  useEffect(() => {
+    if (registeredCode) resultRef.current?.focus();
+  }, [registeredCode]);
   const [submittingReg, setSubmittingReg] = useState(false);
 
   // Activity log form
@@ -249,7 +257,7 @@ export default function VolunteersHub({
     typeof window === 'undefined' ? '' : readSavedCode()
   );
   const [actName, setActName] = useState('');
-  const [actProvince, setActProvince] = useState('Pichincha');
+  const [actProvince, setActProvince] = useState('');
   const [actCenterSlug, setActCenterSlug] = useState('');
   const [actCategory, setActCategory] = useState<ActivityCategory>('entrega_insumos');
   const [actHours, setActHours] = useState('2');
@@ -293,7 +301,7 @@ export default function VolunteersHub({
     } catch {
       setNotice({
         kind: 'info',
-        text: 'Sin conexión con el servidor. Puedes registrar tu participación y actividades localmente: se sincronizarán al volver a estar en línea.',
+        text: 'No se pudo cargar la información. Igual puedes llenar los formularios: se enviarán cuando vuelva la señal.',
       });
     } finally {
       setLoading(false);
@@ -428,7 +436,7 @@ export default function VolunteersHub({
       canton: regCanton.trim() || regProvince,
       organization: regOrg.trim() || 'Independiente',
       availability: regAvailability,
-      skills: regSkills.length > 0 ? regSkills : ['logistica'],
+      skills: regSkills,
       private_contact: regContact.trim(),
       idempotency_key: idempotencyKey,
       offline_created_at: createdAt,
@@ -480,12 +488,8 @@ export default function VolunteersHub({
       setFullName('');
       setRegContact('');
       setRegCanton('');
-      setNotice({
-        kind: 'ok',
-        text: data.volunteer
-          ? `Registro confirmado. Tu código público es ${data.volunteer.code}. Guárdalo para registrar tus actividades en campo.`
-          : data.message || 'Registro confirmado.',
-      });
+      if (data.volunteer?.code) setRegisteredCode(data.volunteer.code);
+      else setNotice({ kind: 'ok', text: data.message || 'Inscripción confirmada.' });
       void loadData();
     } catch {
       enqueueOffline({
@@ -497,7 +501,7 @@ export default function VolunteersHub({
       });
       setNotice({
         kind: 'info',
-        text: 'El servidor no respondió. Guardamos tu registro en la cola local para sincronizarlo luego sin duplicados.',
+        text: 'No hubo respuesta. Tu inscripción quedó guardada en este dispositivo y se enviará al volver la señal.',
       });
     } finally {
       setSubmittingReg(false);
@@ -554,7 +558,7 @@ export default function VolunteersHub({
         setActHash('');
         setNotice({
           kind: 'info',
-          text: 'Actividad guardada localmente sin conexión. Se enviará con su clave idempotente al recuperar internet.',
+          text: 'Actividad guardada en este dispositivo. Se enviará cuando vuelva internet.',
         });
         return;
       }
@@ -584,7 +588,7 @@ export default function VolunteersHub({
       setNotice({
         kind: 'ok',
         text: data.activity
-          ? `Actividad registrada con folio ${data.activity.folio}. Queda pendiente de validación por un coordinador.`
+          ? `Actividad registrada con folio ${data.activity.folio}. Las horas se suman cuando el equipo la revise.`
           : data.message || 'Actividad registrada.',
       });
       void loadData();
@@ -598,7 +602,7 @@ export default function VolunteersHub({
       });
       setNotice({
         kind: 'info',
-        text: 'Sin respuesta del servidor. La actividad quedó en tu cola local para sincronizar al recuperar señal.',
+        text: 'No hubo respuesta. La actividad quedó guardada en este dispositivo y se enviará al volver la señal.',
       });
     } finally {
       setSubmittingAct(false);
@@ -610,9 +614,8 @@ export default function VolunteersHub({
     try {
       const res = await fetch(`/api/v1/volunteers/activities/${encodeURIComponent(id)}/verify`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({
-          actor_role: activeRole,
           status,
           note:
             status === 'verificado'
@@ -645,326 +648,216 @@ export default function VolunteersHub({
   }, [centers, actProvince]);
 
   return (
-    <section aria-labelledby="volunteers-heading" className="space-y-6">
-      {/* Header & Online/Offline sync strip */}
-      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-6">
-        <div className="max-w-2xl space-y-2">
-          <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">
-            Funciona con y sin conexión
-          </p>
-          <h2 id="volunteers-heading" className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            Red de voluntarios y bitácora de campo
-          </h2>
-          <p className="text-sm text-slate-600 dark:text-slate-400 leading-relaxed">
-            Regístrate para apoyar donde más se necesita y documenta turnos o entregas incluso sin señal. Tu contacto permanece privado: solo se muestra tu primer nombre, inicial y código público.
-          </p>
-        </div>
+    <div className="space-y-8">
+      <PillTabs
+        label="Voluntariado"
+        active={subTab}
+        onSelect={setSubTab}
+        tabs={[
+          { id: 'register', label: 'Inscribirme' },
+          { id: 'log', label: 'Anotar mis horas' },
+          { id: 'worker', label: 'Ayudar desde casa' },
+          { id: 'directory', label: 'Quiénes ayudan' },
+        ]}
+      />
 
-        <div className="flex flex-wrap items-center gap-6 shrink-0">
-          <dl className="flex items-center gap-6 text-left">
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Voluntarios</dt>
-              <dd className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {summary.total_volunteers}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">Horas validadas</dt>
-              <dd className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {summary.verified_hours}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-xs text-slate-500 dark:text-slate-400">En cola local</dt>
-              <dd className="text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                {queue.length}
-              </dd>
-            </div>
-          </dl>
-        </div>
-      </div>
-
-      {/* Connection status & manual sync bar */}
-      <div
-        role="status"
-        aria-live="polite"
-        className="surface-panel p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-      >
-        <div className="flex items-center gap-3 text-sm">
-          {isOnline ? (
-            <Wifi className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-          ) : (
-            <CloudOff className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0" aria-hidden="true" />
+      {(!isOnline || queue.length > 0) && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--task-inform)] p-4 text-base text-[var(--ink-primary)]">
+          <p role="status" className="flex items-center gap-3">
+            <CloudOff className="size-5 shrink-0" aria-hidden="true" />
+            {!isOnline && 'Sin internet. Lo que escribas se guarda en este dispositivo y se envía al volver la señal. '}
+            {queue.length > 0 && `${queue.length} ${queue.length === 1 ? 'registro' : 'registros'} por enviar.`}
+          </p>
+          {isOnline && queue.length > 0 && (
+            <Button className="h-11 cursor-pointer px-4" disabled={syncing} onClick={() => void flushQueue(false)}>
+              <RefreshCw className={syncing ? 'animate-spin' : ''} aria-hidden="true" />
+              Enviar ahora
+            </Button>
           )}
-          <span className="text-slate-700 dark:text-slate-300">
-            {isOnline
-              ? queue.length > 0
-                ? `En línea · ${queue.length} ${queue.length === 1 ? 'registro guardado localmente pendiente' : 'registros guardados localmente pendientes'} de subir.`
-                : 'En línea · Los formularios también funcionan sin señal y se guardan en cola idempotente.'
-              : `Sin conexión · Tus registros se guardan en este navegador (${queue.length} en cola) para sincronizar al volver la señal.`}
-          </span>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={() => void flushQueue(false)}
-            disabled={syncing || queue.length === 0}
-            className="nb-btn px-3.5 py-2 text-xs inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+      )}
+
+      {notice && <Notice tone={notice.kind}>{notice.text}</Notice>}
+
+      {subTab === 'register' && registeredCode && (
+        <section aria-labelledby="voluntario-listo">
+          <PageIntro
+            id="voluntario-listo"
+            headingRef={resultRef}
+            title="Gracias, ya eres parte del equipo"
+            picture="apoyo"
+            actions={
+              <>
+                <Button className="h-12 cursor-pointer px-5 text-[0.9375rem]" onClick={() => setSubTab('log')}>
+                  Anotar mis horas
+                </Button>
+                <Button
+                  variant="outline"
+                  className="h-12 cursor-pointer px-5 text-[0.9375rem]"
+                  onClick={() => setSubTab('worker')}
+                >
+                  Ayudar desde casa
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="h-12 cursor-pointer px-5 text-[0.9375rem]"
+                  onClick={() => setRegisteredCode('')}
+                >
+                  Inscribir a otra persona
+                </Button>
+              </>
+            }
           >
-            <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} aria-hidden="true" />
-            Sincronizar ahora ({queue.length})
-          </button>
-        </div>
-      </div>
-
-      {notice && (
-        <div
-          role="status"
-          aria-live="polite"
-          className={`rounded-lg border px-4 py-3 text-sm ${
-            notice.kind === 'ok'
-              ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
-              : notice.kind === 'error'
-                ? 'border-red-200 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-900 dark:text-red-200'
-                : 'border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-800/70 text-slate-800 dark:text-slate-200'
-          }`}
-        >
-          {notice.text}
-        </div>
+            <p>Este es tu código. Sirve para anotar tus horas y queda guardado en este dispositivo.</p>
+            <p className="mt-3 text-2xl font-extrabold tracking-wide text-[var(--ink-primary)]">{registeredCode}</p>
+          </PageIntro>
+        </section>
       )}
 
-      {/* Sub-navigation */}
-      <div role="tablist" aria-label="Secciones de voluntariado" className="seg-bar flex flex-wrap items-center gap-1 w-fit">
-        {(
-          [
-            { id: 'register', label: 'Registrarme', icon: UserPlus },
-            { id: 'log', label: 'Bitácora de actividades', icon: ClipboardList },
-            { id: 'worker', label: 'Equipo y autoría', icon: Cpu },
-            { id: 'directory', label: 'Red pública', icon: Users },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = subTab === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              role="tab"
-              aria-selected={active}
-              onClick={() => setSubTab(tab.id)}
-              className={`px-3.5 py-1.5 text-xs font-medium rounded-md inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
-                active ? 'seg-btn-active' : 'seg-btn-idle'
-              }`}
-            >
-              <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Tab 1: Register */}
-      {subTab === 'register' && (
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-          <form onSubmit={handleRegister} className="lg:col-span-2 surface-panel p-6 space-y-5">
-            <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-              Inscripción de voluntario
-            </h3>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Nombre y apellido o alias operativo *</span>
-                <input
-                  type="text"
-                  required
-                  value={fullName}
-                  onChange={(e) => setFullName(e.target.value)}
-                  placeholder="Ej. María Paredes"
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Organización o colectivo (opcional)</span>
-                <input
-                  type="text"
-                  value={regOrg}
-                  onChange={(e) => setRegOrg(e.target.value)}
-                  placeholder="Independiente, brigada, universidad..."
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Provincia de cobertura *</span>
-                <select
-                  value={regProvince}
-                  onChange={(e) => setRegProvince(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                >
-                  {ECUADOR_PROVINCES.map((p) => (
-                    <option key={p} value={p}>
-                      {p}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Cantón o sector</span>
-                <input
-                  type="text"
-                  value={regCanton}
-                  onChange={(e) => setRegCanton(e.target.value)}
-                  placeholder="Ej. Quito, Guayaquil, Cuenca"
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Disponibilidad</span>
-                <select
-                  value={regAvailability}
-                  onChange={(e) => setRegAvailability(e.target.value as VolunteerAvailability)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                >
-                  {(Object.keys(AVAILABILITY_LABELS) as VolunteerAvailability[]).map((k) => (
-                    <option key={k} value={k}>
-                      {AVAILABILITY_LABELS[k]}
-                    </option>
-                  ))}
-                </select>
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Contacto privado (correo o WhatsApp) *</span>
-                <input
-                  type="text"
-                  required
-                  value={regContact}
-                  onChange={(e) => setRegContact(e.target.value)}
-                  placeholder="No se muestra al público"
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
+      {subTab === 'register' && !registeredCode && (
+        <form onSubmit={handleRegister} className="space-y-10">
+          <fieldset>
+            <legend className="sr-only">¿Cómo puedes ayudar?</legend>
+            <PageIntro title="¿Cómo puedes ayudar?" picture="apoyo">
+              Elige una o varias. No hace falta experiencia para casi todas.
+            </PageIntro>
+            <div className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+              {SKILL_OPTIONS.map((skill) => (
+                <label key={skill.id} className={PICTURE_OPTION}>
+                  <input
+                    type="checkbox"
+                    className="sr-only"
+                    checked={regSkills.includes(skill.id)}
+                    onChange={() => toggleSkill(skill.id)}
+                  />
+                  <Pictogram name={skill.picture} className="size-16" />
+                  {skill.label}
+                </label>
+              ))}
             </div>
+          </fieldset>
 
-            <fieldset className="space-y-2">
-              <legend className="text-xs font-medium text-slate-700 dark:text-slate-300">
-                Áreas en las que puedes apoyar
-              </legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
-                {SKILL_OPTIONS.map((skill) => {
-                  const checked = regSkills.includes(skill.id);
-                  return (
-                    <label
-                      key={skill.id}
-                      className={`flex items-center gap-2.5 px-3 py-2 rounded-lg border text-xs cursor-pointer transition-colors ${
-                        checked
-                          ? 'border-emerald-600 dark:border-emerald-500 bg-emerald-50 dark:bg-emerald-950/30 text-slate-900 dark:text-slate-100'
-                          : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/60'
-                      }`}
-                    >
+          <div className="grid items-start gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
+            <div className="space-y-6">
+              <h3 className="text-xl font-bold text-[var(--ink-primary)]">Tus datos</h3>
+              <div className="grid gap-5 sm:grid-cols-2">
+                <label className={LABEL}>
+                  <span>Nombre y apellido, o un alias</span>
+                  <input
+                    required
+                    minLength={3}
+                    autoComplete="name"
+                    value={fullName}
+                    onChange={(e) => setFullName(e.target.value)}
+                    className={FIELD}
+                  />
+                  <span className={HINT}>Se publica solo tu primer nombre y una inicial.</span>
+                </label>
+                <label className={LABEL}>
+                  <span>Correo o WhatsApp</span>
+                  <input
+                    required
+                    minLength={5}
+                    value={regContact}
+                    onChange={(e) => setRegContact(e.target.value)}
+                    className={FIELD}
+                  />
+                  <span className={HINT}>No se publica.</span>
+                </label>
+                <label className={LABEL}>
+                  <span>Provincia donde puedes ayudar</span>
+                  <select required value={regProvince} onChange={(e) => setRegProvince(e.target.value)} className={FIELD}>
+                    <option value="">Elige una provincia</option>
+                    {ECUADOR_PROVINCES.map((p) => (
+                      <option key={p} value={p}>
+                        {p}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className={LABEL}>
+                  <span>Cantón o sector (opcional)</span>
+                  <input value={regCanton} onChange={(e) => setRegCanton(e.target.value)} className={FIELD} />
+                </label>
+              </div>
+
+              <fieldset>
+                <legend className="text-sm font-semibold text-[var(--ink-primary)]">¿Cuándo puedes?</legend>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {(Object.keys(AVAILABILITY_LABELS) as VolunteerAvailability[]).map((key) => (
+                    <label key={key} className={CHIP}>
                       <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleSkill(skill.id)}
-                        className="accent-emerald-700"
+                        type="radio"
+                        name="disponibilidad"
+                        className="sr-only"
+                        checked={regAvailability === key}
+                        onChange={() => setRegAvailability(key)}
                       />
-                      <span>{skill.label}</span>
+                      {AVAILABILITY_LABELS[key]}
                     </label>
-                  );
-                })}
-              </div>
-            </fieldset>
+                  ))}
+                </div>
+              </fieldset>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Módulo Fase 1. No comparte datos con Personas y mascotas.
-              </p>
-              <button
+              <label className={LABEL}>
+                <span>Brigada, universidad u organización (opcional)</span>
+                <input value={regOrg} onChange={(e) => setRegOrg(e.target.value)} className={FIELD} />
+              </label>
+
+              <Button
                 type="submit"
-                disabled={submittingReg}
-                className="nb-btn nb-btn-primary px-5 py-2.5 text-xs cursor-pointer disabled:opacity-50"
+                className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold"
+                disabled={submittingReg || regSkills.length === 0}
               >
-                {submittingReg
-                  ? 'Guardando...'
-                  : isOnline
-                    ? 'Registrarme como voluntario'
-                    : 'Guardar en cola offline'}
-              </button>
+                {submittingReg ? 'Guardando…' : 'Inscribirme'}
+              </Button>
+              {regSkills.length === 0 && (
+                <p className="text-sm text-[var(--ink-secondary)]">Elige arriba al menos una forma de ayudar.</p>
+              )}
             </div>
-          </form>
 
-          <aside className="surface-panel p-6 space-y-4 h-fit">
-            <div className="flex items-center gap-2 text-slate-900 dark:text-slate-100">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              <h3 className="text-sm font-semibold">Cómo protegemos tus datos</h3>
+            <div className="rounded-2xl bg-[var(--task-help)] p-6 text-[var(--ink-primary)]">
+              <h3 className="text-lg font-bold">Antes de salir a ayudar</h3>
+              <ul className="mt-3 list-disc space-y-2 pl-5 text-base leading-relaxed">
+                <li>Inscribirte no es un permiso para entrar a zonas de riesgo. Sigue lo que indiquen las autoridades.</li>
+                <li>Lleva agua, botas y tu documento. Avisa a alguien a dónde vas.</li>
+                <li>
+                  Si ves a alguien en peligro, llama al{' '}
+                  <a href="tel:911" className="font-bold underline underline-offset-4">
+                    911
+                  </a>
+                  .
+                </li>
+              </ul>
             </div>
-            <ul className="space-y-3 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              <li>
-                <strong className="text-slate-800 dark:text-slate-200">Sin PII en abierto:</strong> tu teléfono o correo nunca aparecen en la API pública, RSS ni paquetes <code className="font-mono">.lnd</code>.
-              </li>
-              <li>
-                <strong className="text-slate-800 dark:text-slate-200">Offline primero:</strong> cada inscripción lleva una clave <code className="font-mono">Idempotency-Key</code> única para evitar duplicados cuando sincronizas con señal intermitente.
-              </li>
-              <li>
-                <strong className="text-slate-800 dark:text-slate-200">Horas verificables:</strong> cualquier coordinador o medio acreditado puede validar tus actividades en bitácora.
-              </li>
-            </ul>
-            {actCode && (
-              <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-1">
-                <p className="text-xs text-slate-500 dark:text-slate-400">Tu código guardado en este equipo</p>
-                <p className="font-mono text-sm font-semibold text-emerald-700 dark:text-emerald-400">{actCode}</p>
-              </div>
-            )}
-          </aside>
-        </div>
+          </div>
+        </form>
       )}
 
-      {/* Tab 2: Activity Log */}
       {subTab === 'log' && (
-        <div className="space-y-6">
-          <form onSubmit={handleLogActivity} className="surface-panel p-6 space-y-5">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <h3 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Registrar actividad en bitácora
-              </h3>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                Modo actual: {isOnline ? 'En línea' : 'Cola local sin conexión'}
-              </span>
-            </div>
+        <div className="space-y-12">
+          <form onSubmit={handleLogActivity} className="space-y-6">
+            <PageIntro title="Anota lo que hiciste" picture="camioneta">
+              Una persona del equipo revisa cada actividad antes de sumar las horas.
+            </PageIntro>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Código de voluntario o alias *</span>
+            <div className="grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+              <label className={LABEL}>
+                <span>Tu código de voluntario</span>
                 <input
-                  type="text"
                   required
                   value={actCode}
                   onChange={(e) => setActCode(e.target.value)}
                   placeholder="VOL-EC-2026-XXXX"
-                  className="nb-input w-full px-3 py-2 text-sm font-normal font-mono"
+                  className={FIELD}
                 />
               </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Nombre visible corto (opcional)</span>
-                <input
-                  type="text"
-                  value={actName}
-                  onChange={(e) => setActName(e.target.value)}
-                  placeholder="Ej. María P."
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Tipo de actividad</span>
+              <label className={LABEL}>
+                <span>¿Qué hiciste?</span>
                 <select
                   value={actCategory}
                   onChange={(e) => setActCategory(e.target.value as ActivityCategory)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
+                  className={FIELD}
                 >
                   {ACTIVITY_OPTIONS.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -973,14 +866,32 @@ export default function VolunteersHub({
                   ))}
                 </select>
               </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Provincia *</span>
+              <label className={LABEL}>
+                <span>¿Cuántas horas?</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="0.25"
+                  min="0.25"
+                  max="24"
+                  required
+                  value={actHours}
+                  onChange={(e) => setActHours(e.target.value)}
+                  className={`${FIELD} tabular-nums`}
+                />
+              </label>
+              <label className={LABEL}>
+                <span>Provincia</span>
                 <select
+                  required
                   value={actProvince}
-                  onChange={(e) => setActProvince(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
+                  onChange={(e) => {
+                    setActProvince(e.target.value);
+                    setActCenterSlug('');
+                  }}
+                  className={FIELD}
                 >
+                  <option value="">Elige una provincia</option>
                   {ECUADOR_PROVINCES.map((p) => (
                     <option key={p} value={p}>
                       {p}
@@ -988,15 +899,10 @@ export default function VolunteersHub({
                   ))}
                 </select>
               </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Centro asociado (opcional)</span>
-                <select
-                  value={actCenterSlug}
-                  onChange={(e) => setActCenterSlug(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                >
-                  <option value="">En terreno / sin centro específico</option>
+              <label className={LABEL}>
+                <span>Centro (opcional)</span>
+                <select value={actCenterSlug} onChange={(e) => setActCenterSlug(e.target.value)} className={FIELD}>
+                  <option value="">Fue en otro lugar</option>
                   {filteredCenters.map((c) => (
                     <option key={c.slug} value={c.slug}>
                       {c.name}
@@ -1004,200 +910,118 @@ export default function VolunteersHub({
                   ))}
                 </select>
               </label>
-
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Duración (horas)</span>
-                <input
-                  type="number"
-                  step="0.25"
-                  min="0.25"
-                  max="24"
-                  value={actHours}
-                  onChange={(e) => setActHours(e.target.value)}
-                  className="nb-input w-full px-3 py-2 text-sm font-normal tabular-nums"
-                />
+              <label className={LABEL}>
+                <span>Nombre para mostrar (opcional)</span>
+                <input value={actName} onChange={(e) => setActName(e.target.value)} className={FIELD} />
               </label>
             </div>
 
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <label className="lg:col-span-2 block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Resumen verificable de la actividad *</span>
-                <textarea
-                  required
-                  rows={3}
-                  value={actSummary}
-                  onChange={(e) => setActSummary(e.target.value)}
-                  placeholder="Describe qué se entregó, verificó o coordinó (evita incluir datos personales de terceros)."
-                  className="nb-input w-full px-3 py-2 text-sm font-normal"
-                />
-              </label>
+            <label className={LABEL}>
+              <span>Cuéntalo en una o dos frases</span>
+              <textarea
+                required
+                minLength={10}
+                rows={3}
+                value={actSummary}
+                onChange={(e) => setActSummary(e.target.value)}
+                className={TEXTAREA}
+              />
+              <span className={HINT}>Es público. No escribas nombres, teléfonos ni cédulas de otras personas.</span>
+            </label>
 
-              <label className="block space-y-1.5 text-xs font-medium text-slate-700 dark:text-slate-300">
-                <span>Hash SHA-256 de evidencia (opcional)</span>
-                <input
-                  type="text"
-                  value={actHash}
-                  onChange={(e) => setActHash(e.target.value)}
-                  placeholder="Huella hexadecimal de acta o foto"
-                  className="nb-input w-full px-3 py-2 text-xs font-normal font-mono"
-                />
-                <span className="block text-[11px] font-normal text-slate-500 dark:text-slate-400">
-                  Útil para auditar actas desde apps móviles offline.
-                </span>
+            <details className="text-sm text-[var(--ink-secondary)]">
+              <summary className="flex min-h-11 w-fit cursor-pointer items-center font-semibold underline underline-offset-4">
+                Agregar la huella de una foto o acta
+              </summary>
+              <label className={`mt-2 max-w-xl ${LABEL}`}>
+                <span>Huella SHA-256</span>
+                <input value={actHash} onChange={(e) => setActHash(e.target.value)} className={`${FIELD} font-mono`} />
               </label>
-            </div>
+            </details>
 
-            <div className="flex justify-end">
-              <button
-                type="submit"
-                disabled={submittingAct}
-                className="nb-btn nb-btn-primary px-5 py-2.5 text-xs cursor-pointer disabled:opacity-50"
-              >
-                {submittingAct
-                  ? 'Registrando...'
-                  : isOnline
-                    ? 'Guardar en bitácora'
-                    : 'Guardar offline para sincronizar'}
-              </button>
-            </div>
+            <Button
+              type="submit"
+              className="h-13 cursor-pointer rounded-xl px-6 text-base font-semibold"
+              disabled={submittingAct}
+            >
+              {submittingAct ? 'Guardando…' : 'Guardar actividad'}
+            </Button>
           </form>
 
-          {/* Activity list */}
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                Actividades recientes ({activities.length})
-              </h3>
-              <span className="text-xs text-slate-500 dark:text-slate-400">
-                {canVerify
-                  ? `Tu rol (${activeRole}) puede validar horas.`
-                  : 'Cambia a rol Coordinador, Centro, Medio o Super admin para validar horas.'}
-              </span>
-            </div>
-
+          <section aria-labelledby="actividades-recientes">
+            <h3 id="actividades-recientes" className="text-xl font-bold text-[var(--ink-primary)]">
+              Actividades recientes
+            </h3>
             {loading ? (
-              <ListSkeleton label="Cargando bitácora" className="space-y-3" rowClassName="surface-panel p-5 space-y-3" />
+              <ListSkeleton
+                label="Cargando actividades"
+                className="mt-4 space-y-3"
+                rowClassName="rounded-2xl bg-[var(--surface-panel)] p-5 space-y-3"
+              />
             ) : activities.length === 0 ? (
-              <div className="surface-panel p-8 text-center space-y-1">
-                <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                  Aún no hay actividades registradas en la bitácora
-                </p>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No mostramos datos de prueba. Registra tu primera jornada arriba, con o sin internet.
-                </p>
-              </div>
+              <p className="mt-3 text-base text-[var(--ink-secondary)]">
+                Todavía no hay actividades. La tuya puede ser la primera.
+              </p>
             ) : (
-              <div className="space-y-3">
+              <ul className="mt-4 divide-y divide-[var(--border-hairline)] rounded-2xl bg-[var(--surface-panel)] px-5">
                 {activities.map((act) => (
-                  <article key={act.id} className="surface-panel p-5 space-y-3">
-                    <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                      <div className="space-y-1">
-                        <p className="text-xs text-slate-500 dark:text-slate-400 font-mono">
-                          {act.folio} · {act.volunteer_code} · {act.volunteer_display_name}
-                        </p>
-                        <h4 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                          {ACTIVITY_LABEL_MAP[act.category] || act.category} en {act.province}
-                        </h4>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3 text-xs shrink-0">
-                        <span className="tabular-nums font-medium text-slate-800 dark:text-slate-200">
-                          {act.hours} h
-                        </span>
-                        <span
-                          className={`font-medium ${
-                            act.status === 'verificado'
-                              ? 'text-emerald-700 dark:text-emerald-400'
-                              : act.status === 'rechazado'
-                                ? 'text-red-700 dark:text-red-400'
-                                : 'text-amber-700 dark:text-amber-400'
-                          }`}
-                        >
-                          {act.status === 'verificado'
-                            ? 'Verificada'
-                            : act.status === 'rechazado'
-                              ? 'Rechazada'
-                              : 'Pendiente de validación'}
-                        </span>
-                      </div>
+                  <li key={act.id} className="space-y-2 py-5">
+                    <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                      <h4 className="text-base font-bold text-[var(--ink-primary)]">
+                        {ACTIVITY_LABEL_MAP[act.category] || act.category}, {act.province}
+                      </h4>
+                      <p className="text-sm font-semibold text-[var(--ink-primary)]">
+                        <span className="tabular-nums">{act.hours} h</span>, {ACTIVITY_STATUS[act.status]}
+                      </p>
                     </div>
-
-                    <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
-                      {act.summary}
+                    <p className="max-w-prose text-base leading-relaxed text-[var(--ink-secondary)]">{act.summary}</p>
+                    <p className="text-sm text-[var(--ink-secondary)]">
+                      {act.volunteer_display_name},{' '}
+                      <time dateTime={act.client_created_at}>{formatDateTime(act.client_created_at)}</time>. Folio {act.folio}
                     </p>
-
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-2 border-t border-slate-100 dark:border-slate-800 text-xs text-slate-500 dark:text-slate-400">
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                        <time dateTime={act.client_created_at}>
-                          {formatDateTime(act.client_created_at)}
-                        </time>
-                        <span>·</span>
-                        <span>{act.source_mode === 'offline_sync' ? 'Sincronizada offline' : 'Registrada en línea'}</span>
-                        {act.evidence_sha256 && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono">sha256: {act.evidence_sha256.slice(0, 12)}</span>
-                          </>
-                        )}
-                        {typeof act.chain_index === 'number' && act.receipt_hash && (
-                          <>
-                            <span>·</span>
-                            <span className="font-mono">
-                              recibo #{act.chain_index}: {act.receipt_hash.slice(0, 10)}
-                            </span>
-                          </>
-                        )}
-                        {act.possible_duplicate_of_folio && (
-                          <>
-                            <span>·</span>
-                            <span className="text-amber-700 dark:text-amber-400 font-medium">
-                              Posible duplicado de {act.possible_duplicate_of_folio}
-                            </span>
-                          </>
-                        )}
+                    {act.possible_duplicate_of_folio && (
+                      <p className="text-sm font-semibold text-[var(--alert-orange)]">
+                        Se parece a la actividad {act.possible_duplicate_of_folio}
+                      </p>
+                    )}
+                    {canVerify && act.status === 'pendiente_verificacion' && (
+                      <div className="flex flex-wrap gap-2 pt-1">
+                        <Button
+                          className="h-11 cursor-pointer px-4"
+                          disabled={verifyingId === act.id}
+                          onClick={() => void handleVerifyActivity(act.id, 'verificado')}
+                        >
+                          Validar horas
+                        </Button>
+                        <Button
+                          variant="outline"
+                          className="h-11 cursor-pointer px-4"
+                          disabled={verifyingId === act.id}
+                          onClick={() => void handleVerifyActivity(act.id, 'rechazado')}
+                        >
+                          Rechazar
+                        </Button>
                       </div>
-
-                      {canVerify && act.status === 'pendiente_verificacion' && (
-                        <div className="flex items-center gap-2">
-                          <button
-                            type="button"
-                            disabled={verifyingId === act.id}
-                            onClick={() => void handleVerifyActivity(act.id, 'verificado')}
-                            className="nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1 text-emerald-700 dark:text-emerald-400 cursor-pointer"
-                          >
-                            <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            Validar
-                          </button>
-                          <button
-                            type="button"
-                            disabled={verifyingId === act.id}
-                            onClick={() => void handleVerifyActivity(act.id, 'rechazado')}
-                            className="nb-btn px-3 py-1.5 text-xs inline-flex items-center gap-1 text-red-700 dark:text-red-400 cursor-pointer"
-                          >
-                            <XCircle className="w-3.5 h-3.5" aria-hidden="true" />
-                            Rechazar
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </article>
+                    )}
+                  </li>
                 ))}
-              </div>
+              </ul>
             )}
-          </div>
+          </section>
         </div>
       )}
 
-      {/* Tab 3: Public volunteer directory (no PII) */}
       {subTab === 'directory' && (
-        <div className="space-y-5">
-          <div className="flex flex-wrap items-center gap-3">
-            <label className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2">
-              <span>Provincia:</span>
-              <select
-                value={filterProvince}
-                onChange={(e) => setFilterProvince(e.target.value)}
-                className="nb-input px-2.5 py-1.5 text-xs"
-              >
+        <section aria-labelledby="quienes-ayudan" className="space-y-6">
+          <PageIntro id="quienes-ayudan" title="Quiénes ayudan" picture="apoyo">
+            {summary.total_volunteers === 0
+              ? 'Aquí aparecerán las personas inscritas, sin teléfono ni correo.'
+              : `${summary.total_volunteers} ${summary.total_volunteers === 1 ? 'persona inscrita' : 'personas inscritas'} y ${summary.verified_hours} horas validadas. Nunca publicamos su teléfono ni su correo.`}
+          </PageIntro>
+          <div className="grid gap-4 sm:max-w-2xl sm:grid-cols-2">
+            <label className={LABEL}>
+              <span>Provincia</span>
+              <select value={filterProvince} onChange={(e) => setFilterProvince(e.target.value)} className={FIELD}>
                 <option value="">Todas</option>
                 {ECUADOR_PROVINCES.map((p) => (
                   <option key={p} value={p}>
@@ -1206,13 +1030,9 @@ export default function VolunteersHub({
                 ))}
               </select>
             </label>
-            <label className="text-xs text-slate-600 dark:text-slate-400 flex items-center gap-2">
-              <span>Área:</span>
-              <select
-                value={filterSkill}
-                onChange={(e) => setFilterSkill(e.target.value)}
-                className="nb-input px-2.5 py-1.5 text-xs"
-              >
+            <label className={LABEL}>
+              <span>Forma de ayudar</span>
+              <select value={filterSkill} onChange={(e) => setFilterSkill(e.target.value)} className={FIELD}>
                 <option value="">Todas</option>
                 {SKILL_OPTIONS.map((s) => (
                   <option key={s.id} value={s.id}>
@@ -1224,54 +1044,55 @@ export default function VolunteersHub({
           </div>
 
           {loading ? (
-            <ListSkeleton label="Cargando red de voluntarios" className="cq-grid-cards" rowClassName="surface-panel p-5 space-y-3" />
+            <ListSkeleton
+              label="Cargando voluntarios"
+              className="cq-grid-cards"
+              rowClassName="rounded-2xl bg-[var(--surface-panel)] p-5 space-y-3"
+            />
           ) : volunteers.length === 0 ? (
-            <div className="surface-panel p-8 text-center space-y-2">
-              <p className="text-sm font-medium text-slate-800 dark:text-slate-200">
-                No hay voluntarios registrados con esos filtros
+            <div className="space-y-4">
+              <p className="text-base text-[var(--ink-secondary)]">
+                {filterProvince || filterSkill
+                  ? 'Nadie se ha inscrito todavía con esos filtros.'
+                  : 'Todavía no hay personas inscritas.'}
               </p>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                El directorio empieza limpio y solo muestra personas reales inscritas. Nunca publicamos teléfonos ni correos.
-              </p>
+              <Button className="h-12 cursor-pointer px-5 text-[0.9375rem]" onClick={() => setSubTab('register')}>
+                Inscribirme
+              </Button>
             </div>
           ) : (
-            <div className="cq-grid-cards">
+            <ul className="cq-grid-cards">
               {volunteers.map((vol) => (
-                <article key={vol.id} className="surface-panel p-5 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
+                <li key={vol.id} className="rounded-2xl bg-[var(--surface-panel)] p-5">
+                  <div className="flex items-center gap-3">
+                    <Pictogram
+                      name={SKILL_OPTIONS.find((s) => s.id === vol.skills[0])?.picture ?? 'apoyo'}
+                      className="size-12 shrink-0"
+                    />
                     <div>
-                      <p className="font-mono text-xs text-slate-500 dark:text-slate-400">{vol.code}</p>
-                      <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 mt-0.5">
-                        {vol.display_name}
-                      </h3>
+                      <h3 className="text-base font-bold text-[var(--ink-primary)]">{vol.display_name}</h3>
+                      <p className="text-sm text-[var(--ink-secondary)]">
+                        {vol.canton === vol.province ? vol.province : `${vol.canton}, ${vol.province}`}
+                      </p>
                     </div>
-                    <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 tabular-nums shrink-0">
-                      {vol.verified_hours} h
-                    </span>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {vol.canton}, {vol.province} · {vol.organization}
+                  <p className="mt-3 text-sm leading-relaxed text-[var(--ink-primary)]">
+                    {vol.skills.map((s) => SKILL_LABEL_MAP[s] || s).join(', ')}
                   </p>
-                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed">
-                    {vol.skills.map((s) => SKILL_LABEL_MAP[s] || s).join(' · ')}
+                  <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+                    {AVAILABILITY_LABELS[vol.availability]}
+                    {vol.verified_hours > 0 && `, ${vol.verified_hours} h validadas`}
                   </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-2 border-t border-slate-100 dark:border-slate-800">
-                    {AVAILABILITY_LABELS[vol.availability]} · {vol.activities_count} actividades
-                  </p>
-                </article>
+                </li>
               ))}
-            </div>
+            </ul>
           )}
-        </div>
+        </section>
       )}
 
-      {/* Tab 4: Volunteer PC/Mobile Worker Client & Attribution Receipts */}
       {subTab === 'worker' && (
-        <WorkerClientHub
-          savedVolunteerCode={actCode}
-          onActivityCreated={() => void loadData()}
-        />
+        <WorkerClientHub savedVolunteerCode={actCode} onActivityCreated={() => void loadData()} />
       )}
-    </section>
+    </div>
   );
 }

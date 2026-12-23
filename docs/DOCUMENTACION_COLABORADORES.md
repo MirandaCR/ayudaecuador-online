@@ -124,7 +124,7 @@ Este proyecto se distribuye bajo la licencia **MIT + NO CLAUDE License (MITNC-1.
 │   ├── data/tacticalCatalog.ts         # Roles, flujos y especificaciones de conectores
 │   └── components/
 │       ├── SiteDeckPreview.tsx         # Mapa y directorio de centros verificados
-│       ├── DonorPortalSection.tsx      # Portal de donaciones, priorizador y QR imprimible
+│       ├── donate/                     # Camino para donar, etiqueta QR y seguimiento por folio
 │       ├── TacticalNewsPanel.tsx       # RSS en vivo + emergencias validadas + verificaciones
 │       ├── FactCheckDesk.tsx           # Mesa editorial anti-desinformación y registro de emergencias
 │       ├── ReunificationPhase2Deck.tsx # Módulo aislado de personas y mascotas
@@ -212,7 +212,8 @@ Todas las rutas viven bajo `/api/` y devuelven JSON salvo los feeds `.lnd`, `LIC
 - `POST /api/v1/donations/match` — priorizador automático según provincia, categorías y emergencias validadas.
 - `GET /api/v1/donations` — listado de lotes registrados.
 - `POST /api/v1/donations` — crear lote y generar folio `DON-EC-...`.
-- `PATCH /api/v1/donations/:folio/status` — actualizar estado logístico del lote.
+- `PATCH /api/v1/donations/:folio/status` — actualizar estado logístico del lote. Exige credencial de `super_admin`, `coordinator`, `center_admin` o `field_reporter`.
+- `POST /api/v1/donations/:folio/confirm-qr` — confirmar la recepción con el `delivery_code` de la etiqueta o con esa misma credencial. El código se entrega una sola vez, al registrar la donación.
 - `GET /api/v1/donations/:folio/qr` — generación de QR SVG/enlace de seguimiento.
 
 ### 6.4 Emergencias validadas, verificación periodística e inteligencia táctica

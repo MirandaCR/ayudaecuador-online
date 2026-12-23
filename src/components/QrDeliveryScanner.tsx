@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useRef, useState, type ChangeEvent, type FormEvent, type PointerEvent } from 'react';
 import { CheckCircle2, CloudOff, Eraser, QrCode, RefreshCw, Wifi } from 'lucide-react';
+import { Button } from '@/components/ui/button';
+import { curatorAuthHeaders } from '../lib/curatorSession';
+import { findDeliveryCode, findFolio, formatDeliveryCode } from '../lib/donation';
 import { DONATION_STATUS_LABELS, type DonationLot } from '../types/sitedeck';
 
 const QR_QUEUE_KEY = 'ayudaec_offline_qr_queue';
@@ -27,13 +30,6 @@ function saveQrQueue(q: QueuedQrConfirm[]) {
   }
 }
 
-function extractFolio(rawInput: string): string {
-  const trimmed = rawInput.trim();
-  const match = trimmed.match(/DON-EC-\d{8}-[A-F0-9]{4}/i);
-  if (match) return match[0].toUpperCase();
-  return trimmed.toUpperCase();
-}
-
 async function hashFileSha256(file: File): Promise<string> {
   const buf = await file.arrayBuffer();
   const digest = await crypto.subtle.digest('SHA-256', buf);
@@ -44,12 +40,18 @@ async function hashFileSha256(file: File): Promise<string> {
 
 export default function QrDeliveryScanner({
   defaultFolio = '',
+  defaultCode = '',
+  isTeam = false,
   onConfirmed,
 }: {
   defaultFolio?: string;
+  defaultCode?: string;
+  /** El equipo confirma con su credencial; los demás, con el código impreso en la etiqueta. */
+  isTeam?: boolean;
   onConfirmed?: (lot?: DonationLot) => void;
 }) {
   const [folioInput, setFolioInput] = useState(defaultFolio);
+  const [codeInput, setCodeInput] = useState(defaultCode && formatDeliveryCode(defaultCode));
   const [receiverName, setReceiverName] = useState('');
   const [receiverNote, setReceiverNote] = useState('');
   const [photoName, setPhotoName] = useState('');
@@ -74,19 +76,21 @@ export default function QrDeliveryScanner({
     if (pending.length === 0) return;
     setSyncing(true);
     const left: QueuedQrConfirm[] = [];
+    const rejected: string[] = [];
     let synced = 0;
     for (const item of pending) {
       try {
         const res = await fetch(`/api/v1/donations/${encodeURIComponent(item.folio)}/confirm-qr`, {
           method: 'POST',
-          headers: {
+          headers: curatorAuthHeaders({
             'Content-Type': 'application/json',
             'Idempotency-Key': item.idempotency_key,
-          },
+          }),
           body: JSON.stringify({ ...item.payload, source_mode: 'offline_sync' }),
         });
         if (res.ok) synced += 1;
-        else if (res.status >= 500) left.push(item);
+        else if (res.status >= 500 || res.status === 429) left.push(item);
+        else rejected.push(item.folio);
       } catch {
         left.push(item);
       }
@@ -94,10 +98,12 @@ export default function QrDeliveryScanner({
     saveQrQueue(left);
     setQueue(left);
     setSyncing(false);
-    if (synced > 0) {
-      setNotice({ ok: true, text: `Sincronizadas ${synced} confirmaciones QR pendientes sin duplicados.` });
-      onConfirmed?.();
+    if (rejected.length > 0) {
+      setNotice({ ok: false, text: `No se pudo confirmar ${rejected.join(', ')}. Revisa el código de entrega o si ya estaba confirmada.` });
+    } else if (synced > 0) {
+      setNotice({ ok: true, text: synced === 1 ? 'Se envió la confirmación pendiente.' : `Se enviaron ${synced} confirmaciones pendientes.` });
     }
+    if (synced > 0) onConfirmed?.();
   }, [onConfirmed]);
 
   useEffect(() => {
@@ -182,14 +188,21 @@ export default function QrDeliveryScanner({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    const folio = extractFolio(folioInput);
-    if (!folio || folio.length < 6) {
-      setNotice({ ok: false, text: 'Ingresa o escanea un folio válido (ej. DON-EC-20261222-A1B2) o enlace redir.page.' });
+    const folio = findFolio(folioInput);
+    if (!folio) {
+      setNotice({ ok: false, text: 'Escribe el folio completo de la etiqueta. Se ve así: DON-EC-20261222-A1B2.' });
+      return;
+    }
+
+    const deliveryCode = findDeliveryCode(codeInput) ?? findDeliveryCode(folioInput);
+    if (!deliveryCode && !isTeam) {
+      setNotice({ ok: false, text: 'Escribe el código de entrega de 8 caracteres. Está en la etiqueta, debajo del folio.' });
       return;
     }
 
     const idempotencyKey = `qr-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const payload = {
+      delivery_code: deliveryCode ?? undefined,
       receiver_name: receiverName.trim(),
       receiver_note: receiverNote.trim() || undefined,
       signature_data_url: exportCompactSignature(),
@@ -216,7 +229,7 @@ export default function QrDeliveryScanner({
     try {
       const res = await fetch(`/api/v1/donations/${encodeURIComponent(folio)}/confirm-qr`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+        headers: curatorAuthHeaders({ 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey }),
         body: JSON.stringify(payload),
       });
       const d = (await res.json()) as { donation?: DonationLot; deduplicated?: boolean; error?: string };
@@ -252,10 +265,10 @@ export default function QrDeliveryScanner({
         <div className="space-y-0.5">
           <h3 id="qr-scan-heading" className="text-base font-semibold text-[var(--ink-primary)] inline-flex items-center gap-2">
             <QrCode className="w-4 h-4 text-[var(--accent-ink)]" aria-hidden="true" />
-            <span>Confirmar entrega por escaneo QR</span>
+            <span>Confirmar la recepción</span>
           </h3>
           <p className="text-xs text-[var(--ink-muted)]">
-            Pega el enlace <span className="font-mono">redir.page/qr/...</span> o escribe el folio <span className="font-mono">DON-EC-...</span>. Funciona con o sin internet.
+            Copia los datos de la etiqueta y escribe quién recibe. Si no hay internet, se guarda y se envía después.
           </p>
         </div>
 
@@ -297,17 +310,17 @@ export default function QrDeliveryScanner({
         <div className="lg:col-span-7 space-y-3.5">
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
-              <span>Folio o enlace QR escaneado *</span>
+              <span>Folio de la etiqueta *</span>
               <input
                 required
                 value={folioInput}
                 onChange={(e) => setFolioInput(e.target.value)}
-                placeholder="DON-EC-20261222-A1B2 o https://redir.page/qr/..."
+                placeholder="DON-EC-20261222-A1B2"
                 className="nb-input w-full px-3 py-2 text-xs font-mono"
               />
             </label>
             <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
-              <span>Nombre de quien recibe *</span>
+              <span>Nombre de quien recibe (es público) *</span>
               <input
                 required
                 value={receiverName}
@@ -317,6 +330,22 @@ export default function QrDeliveryScanner({
               />
             </label>
           </div>
+
+          {!isTeam && (
+            <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
+              <span>Código de entrega (debajo del folio) *</span>
+              <input
+                required
+                value={codeInput}
+                onChange={(e) => setCodeInput(e.target.value)}
+                placeholder="K7QM-2P9D"
+                autoComplete="off"
+                autoCapitalize="characters"
+                spellCheck={false}
+                className="nb-input w-full px-3 py-2 text-xs font-mono"
+              />
+            </label>
+          )}
 
           <label className="block space-y-1 text-xs font-medium text-[var(--ink-secondary)]">
             <span>Nota breve de recepción (opcional)</span>
@@ -330,7 +359,7 @@ export default function QrDeliveryScanner({
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
             <label className="nb-btn nb-btn-soft px-3 py-2 text-xs cursor-pointer">
-              <span>{photoSha256 ? 'Cambiar foto de respaldo' : 'Adjuntar foto (sello SHA-256)'}</span>
+              <span>{photoSha256 ? 'Cambiar foto de respaldo' : 'Adjuntar foto'}</span>
               <input type="file" accept="image/*" capture="environment" onChange={handlePhotoPick} className="sr-only" />
             </label>
             {photoSha256 && (
@@ -360,13 +389,9 @@ export default function QrDeliveryScanner({
             className="w-full h-[112px] rounded-lg border border-[var(--border-strong)] bg-[#faf8f2] touch-none cursor-crosshair"
             aria-label="Área para firmar la recepción de la donación"
           />
-          <button
-            type="submit"
-            disabled={submitting}
-            className="nb-btn nb-btn-primary w-full py-2.5 text-xs cursor-pointer disabled:opacity-60"
-          >
-            {submitting ? 'Confirmando...' : isOnline ? 'Confirmar entrega verificada por QR' : 'Guardar confirmación offline'}
-          </button>
+          <Button type="submit" disabled={submitting} className="h-12 w-full cursor-pointer text-[0.9375rem]">
+            {submitting ? 'Confirmando…' : isOnline ? 'Confirmar recepción' : 'Guardar para enviar después'}
+          </Button>
         </div>
       </form>
     </section>

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react';
 import { ChevronDown, ExternalLink, MapPin, Navigation, RefreshCw } from 'lucide-react';
 import { Button, buttonVariants } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
+import { formatDistance, type ListedPoint } from '../../lib/donation';
 import { SkeletonLine } from '../shell/ListSkeleton';
 import type { FeedStatus } from '../../hooks/useSituation';
 import {
@@ -305,11 +306,6 @@ export function RoadList({ items, status, savedAt, province, onRetry, action }: 
   );
 }
 
-export interface ListedPoint {
-  center: PreviewCenter;
-  distanceKm: number | null;
-}
-
 export function PointList({ points, onOpen }: { points: ListedPoint[]; onOpen: (slug: string) => void }) {
   return (
     <ul className="grid gap-x-8 md:grid-cols-2 xl:grid-cols-3">
@@ -337,7 +333,7 @@ export function PointList({ points, onOpen }: { points: ListedPoint[]; onOpen: (
                 <span>{center.operating_hours}</span>
                 {distanceKm !== null && (
                   <span>
-                    A {distanceKm < 10 ? distanceKm.toFixed(1).replace('.', ',') : Math.round(distanceKm)} km en línea recta
+                    A {formatDistance(distanceKm)}
                   </span>
                 )}
               </p>

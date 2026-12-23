@@ -1,42 +1,45 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowRight, HandHeart, LocateFixed, Megaphone, Users, X } from 'lucide-react';
+import { useMemo, useRef } from 'react';
+import { AlertTriangle, ArrowRight, BellRing, CloudLightning, LocateFixed, MapPin, Package, Thermometer, ZoomOut, type LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useLive } from '../../hooks/useLive';
+import { useNearMe } from '../../hooks/useNearMe';
 import { useSituation } from '../../hooks/useSituation';
+import { SUPPLIES, deliveryPoints } from '../../lib/donation';
+import { alertsForProvince, formatAnomaly, formatLocalDay } from '../../lib/live';
 import { filterByProvince, normalizeText } from '../../lib/situation';
-import { ECUADOR_PROVINCES, type EmergencyAlertLevel, type PreviewCenter } from '../../types/sitedeck';
+import {
+  ECUADOR_PROVINCES,
+  type EmergencyAlertLevel,
+  type NeedCategory,
+  type PreviewCenter,
+} from '../../types/sitedeck';
+import Pictogram, { type PictogramName } from '../illustrations/Pictogram';
+import RiverScene from '../illustrations/RiverScene';
 import { SkeletonLine } from '../shell/ListSkeleton';
 import EcuadorMap from './EcuadorMap';
-import { AlertList, PointList, RoadList, type ListedPoint } from './SituationLists';
+import { AlertList, PointList, RoadList } from './SituationLists';
 
 interface CitizenHomeProps {
   centers: PreviewCenter[];
   province: string;
   onProvinceChange: (province: string) => void;
-  onDonate: () => void;
+  onHelp: () => void;
+  onDonateCategory: (category: NeedCategory) => void;
   onReport: () => void;
-  onVolunteer: () => void;
+  onOpenLive: () => void;
   onOpenCenters: () => void;
   onOpenInfra: (tab: 'roads' | 'news') => void;
   onFocusCenter: (slug: string) => void;
 }
 
-interface Coordinates {
-  latitude: number;
-  longitude: number;
-}
-
 const POINTS_PREVIEW = 6;
 const LEVEL_ORDER: EmergencyAlertLevel[] = ['roja', 'naranja', 'amarilla', 'blanca', 'informativa'];
 
-function distanceKm(a: Coordinates, b: Coordinates): number {
-  const rad = Math.PI / 180;
-  const h =
-    Math.sin(((b.latitude - a.latitude) * rad) / 2) ** 2 +
-    Math.cos(a.latitude * rad) *
-      Math.cos(b.latitude * rad) *
-      Math.sin(((b.longitude - a.longitude) * rad) / 2) ** 2;
-  return 12742 * Math.asin(Math.sqrt(h));
-}
+const LEVEL_BANNER: Partial<Record<EmergencyAlertLevel, { label: string; className: string }>> = {
+  roja: { label: 'Alerta roja', className: 'bg-[var(--alert-red-soft)] text-[var(--alert-red)]' },
+  naranja: { label: 'Alerta naranja', className: 'bg-[var(--alert-orange-soft)] text-[var(--alert-orange)]' },
+  amarilla: { label: 'Alerta amarilla', className: 'bg-[var(--alert-orange-soft)] text-[var(--alert-orange)]' },
+};
 
 /** Lleva la vista y el foco del teclado o del lector de pantalla a la sección. */
 function goToSection(id: string) {
@@ -53,26 +56,23 @@ export default function CitizenHome({
   centers,
   province,
   onProvinceChange,
-  onDonate,
+  onHelp,
+  onDonateCategory,
   onReport,
-  onVolunteer,
+  onOpenLive,
   onOpenCenters,
   onOpenInfra,
   onFocusCenter,
 }: CitizenHomeProps) {
   const { alerts, roads, reload } = useSituation();
-  const [position, setPosition] = useState<Coordinates | null>(null);
-  const [locating, setLocating] = useState(false);
-  const [locationError, setLocationError] = useState('');
-  /** Cada búsqueda tiene su número: una respuesta tardía no pisa lo que la persona eligió después. */
-  const locationRequest = useRef(0);
-
-  useEffect(
-    () => () => {
-      locationRequest.current += 1;
-    },
-    []
-  );
+  const { snapshot: live } = useLive();
+  const { position, locating, error: locationError, locate, reset: resetLocation } = useNearMe(() => {
+    onProvinceChange('');
+    window.requestAnimationFrame(() => goToSection('puntos'));
+  });
+  /** Con el teclado la lista cambia en cada flecha: solo se baja al mapa si se eligió tocando. */
+  const pickedByPointer = useRef(false);
+  const mapRef = useRef<HTMLDivElement>(null);
 
   const openCenters = useMemo(
     () => centers.filter((center) => center.operational_status !== 'cerrado_temporal'),
@@ -81,13 +81,7 @@ export default function CitizenHome({
   const visibleAlerts = filterByProvince(alerts.items, province);
   const visibleRoads = filterByProvince(roads.items, province);
 
-  const listed = useMemo<ListedPoint[]>(() => {
-    const inScope = filterByProvince(openCenters, province);
-    if (!position) return inScope.map((center) => ({ center, distanceKm: null }));
-    return inScope
-      .map((center) => ({ center, distanceKm: distanceKm(position, center) }))
-      .sort((a, b) => a.distanceKm - b.distanceKm);
-  }, [openCenters, province, position]);
+  const listed = useMemo(() => deliveryPoints(centers, [], province, position), [centers, province, position]);
 
   const alertLevels = useMemo(() => {
     const levels = new Map<string, EmergencyAlertLevel>();
@@ -104,11 +98,11 @@ export default function CitizenHome({
   }, [alerts.items]);
 
   const mapPoints = useMemo(
-    () => openCenters.map((c) => ({ id: c.slug, latitude: c.latitude, longitude: c.longitude })),
+    () => openCenters.map((c) => ({ id: c.slug, latitude: c.latitude, longitude: c.longitude, province: c.province })),
     [openCenters]
   );
   const mapRoads = useMemo(
-    () => roads.items.map((r) => ({ id: r.id, latitude: r.latitude, longitude: r.longitude })),
+    () => roads.items.map((r) => ({ id: r.id, latitude: r.latitude, longitude: r.longitude, province: r.province })),
     [roads.items]
   );
 
@@ -122,142 +116,184 @@ export default function CitizenHome({
   }, [openCenters]);
 
   const selectProvince = (next: string) => {
-    locationRequest.current += 1;
-    setLocating(false);
-    setPosition(null);
-    setLocationError('');
+    resetLocation();
     onProvinceChange(next);
   };
 
-  const locate = () => {
-    if (!('geolocation' in navigator)) {
-      setLocationError('Este navegador no comparte la ubicación. Elige tu provincia en la lista.');
-      return;
-    }
-    const request = (locationRequest.current += 1);
-    setLocating(true);
-    setLocationError('');
-    navigator.geolocation.getCurrentPosition(
-      ({ coords }) => {
-        if (request !== locationRequest.current) return;
-        setLocating(false);
-        setPosition({ latitude: coords.latitude, longitude: coords.longitude });
-        onProvinceChange('');
-        window.requestAnimationFrame(() => goToSection('puntos'));
-      },
-      () => {
-        if (request !== locationRequest.current) return;
-        setLocating(false);
-        setLocationError('No pudimos obtener tu ubicación. Elige tu provincia en la lista.');
-      },
-      { timeout: 10000, maximumAge: 300000 }
-    );
+  const showOnMap = () => {
+    const still =
+      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
+      document.documentElement.dataset.motion === 'reduced';
+    mapRef.current?.scrollIntoView({ block: 'start', behavior: still ? 'auto' : 'smooth' });
   };
 
   const place = province || 'Ecuador';
   const counts = [
-    { href: '#alertas', id: 'alertas', feed: alerts, value: visibleAlerts.length, one: 'alerta activa', many: 'alertas activas' },
-    { href: '#vias', id: 'vias', feed: roads, value: visibleRoads.length, one: 'vía afectada', many: 'vías afectadas' },
-    { href: '#puntos', id: 'puntos', feed: null, value: listed.length, one: 'punto de donación', many: 'puntos de donación' },
+    { href: '#alertas', id: 'alertas', feed: alerts, value: visibleAlerts.length, one: 'alerta activa', many: 'alertas activas', icon: BellRing, tone: 'bg-[var(--alert-orange-soft)] text-[var(--alert-orange)]' },
+    { href: '#vias', id: 'vias', feed: roads, value: visibleRoads.length, one: 'vía afectada', many: 'vías afectadas', icon: AlertTriangle, tone: 'bg-[var(--alert-red-soft)] text-[var(--alert-red)]' },
+    { href: '#puntos', id: 'puntos', feed: null, value: listed.length, one: 'punto de donación', many: 'puntos de donación', icon: Package, tone: 'bg-[var(--accent-soft)] text-[var(--accent)]' },
   ].map(({ feed, ...item }) => ({
     ...item,
     waiting: feed?.status === 'loading' && feed.items.length === 0,
     missing: feed?.status === 'error' && feed.items.length === 0,
   }));
   const showPoints = Boolean(province || position);
+  const topAlert = visibleAlerts[0];
+  const levelBanner = topAlert && LEVEL_BANNER[topAlert.level];
+  // Un aviso meteorológico vigente manda; si no hay, la alerta más grave de la provincia.
+  const weather = alertsForProvince(live?.alerts.data ?? [], province).find(
+    (alert) => alert.severity === 'extrema' || alert.severity === 'severa'
+  );
+  const banner = weather
+    ? {
+        icon: CloudLightning,
+        label: 'Aviso del INAMHI',
+        text: `${weather.title.toLocaleLowerCase('es')} en ${weather.zone}, hasta el ${formatLocalDay(weather.expiresAt)}`,
+        className: LEVEL_BANNER.naranja!.className,
+        onSelect: onOpenLive,
+      }
+    : levelBanner && {
+        icon: BellRing,
+        label: levelBanner.label,
+        text: topAlert.title,
+        className: levelBanner.className,
+        onSelect: () => goToSection('alertas'),
+      };
+  const sea = live?.sea.data?.at(-1);
+
+  const tasks: { title: string; detail: string; picture: PictogramName; tone: string; onSelect: () => void }[] = [
+    {
+      title: 'Necesito ayuda',
+      detail: 'Reporta una necesidad o un peligro',
+      picture: 'salvavidas',
+      tone: 'bg-[var(--task-need)]',
+      onSelect: onReport,
+    },
+    {
+      title: 'Quiero ayudar',
+      detail: 'Dona insumos o sé voluntario',
+      picture: 'donacion',
+      tone: 'bg-[var(--task-help)]',
+      onSelect: onHelp,
+    },
+    {
+      title: 'Quiero informarme',
+      detail: 'Lluvia, mar, ríos y sismos en vivo',
+      picture: 'monitoreo',
+      tone: 'bg-[var(--task-inform)]',
+      onSelect: onOpenLive,
+    },
+  ];
 
   return (
     <div className="space-y-12 sm:space-y-14">
-      <section
-        aria-labelledby="home-title"
-        className="grid items-start gap-x-12 gap-y-8 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.05fr)]"
-      >
-        <div className="space-y-7">
-          <div className="space-y-3">
+      <section aria-labelledby="home-title">
+        <div className="overflow-hidden rounded-2xl bg-[var(--scene-water-deep)]">
+          {banner && (
+            <button
+              type="button"
+              onClick={banner.onSelect}
+              className={`flex min-h-11 w-full cursor-pointer items-center gap-2.5 px-5 py-2.5 text-left text-sm hover:underline sm:px-8 ${banner.className}`}
+            >
+              <banner.icon className="size-4 shrink-0" aria-hidden="true" />
+              <span className="line-clamp-2">
+                <strong className="font-bold">{banner.label}:</strong>{' '}
+                <span className="font-medium text-[var(--ink-primary)]">{banner.text}</span>
+              </span>
+            </button>
+          )}
+          <div className="relative isolate px-5 pb-[24.5rem] pt-7 text-[var(--scene-ink)] sm:px-8 md:pb-56 md:pt-10">
+            <RiverScene className="absolute inset-x-0 top-0 -z-10 h-[calc(100%-17rem)] w-full md:h-full" />
             <h2
               id="home-title"
-              className="max-w-[18ch] text-[clamp(1.875rem,1.4rem+1.9vw,2.75rem)] font-bold leading-[1.1] tracking-[-0.025em] text-[var(--ink-primary)]"
+              className="max-w-[17ch] text-[clamp(1.875rem,1.3rem+2.4vw,3.25rem)] font-extrabold leading-[1.05] tracking-[-0.03em]"
             >
               Qué pasa en tu provincia y cómo ayudar
             </h2>
-            <p className="max-w-[52ch] text-pretty text-base leading-relaxed text-[var(--ink-secondary)]">
-              Alertas, vías afectadas y puntos de donación con su fuente. Si hay vidas en riesgo, llama al 911.
+            <p className="mt-3 max-w-[44ch] text-pretty text-base font-medium leading-relaxed sm:text-[1.0625rem]">
+              Alertas, vías y puntos de donación con su fuente. Si hay vidas en riesgo, llama al 911.
             </p>
-          </div>
 
-          <div className="max-w-xl space-y-2">
-            <label htmlFor="home-province" className="block text-sm font-semibold text-[var(--ink-primary)]">
-              Provincia
-            </label>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <select
-                id="home-province"
-                value={province}
-                onChange={(event) => selectProvince(event.target.value)}
-                className="nb-input h-12 w-full min-w-0 px-3 text-base sm:flex-1"
-              >
-                <option value="">Todo Ecuador</option>
-                {ECUADOR_PROVINCES.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
-              </select>
+            <div className="mt-5 flex max-w-lg gap-2">
+              <label className="relative block min-w-0 flex-1">
+                <span className="sr-only">Provincia</span>
+                <MapPin
+                  className="pointer-events-none absolute left-3.5 top-1/2 size-5 -translate-y-1/2 text-[var(--accent)]"
+                  aria-hidden="true"
+                />
+                <select
+                  id="home-province"
+                  value={province}
+                  onPointerDown={() => {
+                    pickedByPointer.current = true;
+                  }}
+                  onKeyDown={() => {
+                    pickedByPointer.current = false;
+                  }}
+                  onChange={(event) => {
+                    selectProvince(event.target.value);
+                    if (event.target.value && pickedByPointer.current) showOnMap();
+                  }}
+                  className="h-13 w-full cursor-pointer rounded-xl border border-transparent bg-[var(--surface-elevated)] pl-11 pr-3 text-base font-semibold text-[var(--ink-primary)] shadow-[var(--nb-shadow-md)]"
+                >
+                  <option value="">Todo Ecuador</option>
+                  {ECUADOR_PROVINCES.map((name) => (
+                    <option key={name} value={name}>
+                      {name}
+                    </option>
+                  ))}
+                </select>
+              </label>
               <Button
-                variant="outline"
-                className="h-12 cursor-pointer px-4"
+                className="h-13 cursor-pointer rounded-xl px-4 text-[0.9375rem] font-semibold shadow-[var(--nb-shadow-md)]"
                 aria-describedby="home-location-note"
                 disabled={locating}
                 onClick={locate}
               >
                 <LocateFixed aria-hidden="true" />
-                {locating ? 'Buscando…' : 'Puntos cerca de mí'}
+                <span className="sr-only sm:not-sr-only">{locating ? 'Buscando…' : 'Cerca de mí'}</span>
               </Button>
             </div>
-            <p id="home-location-note" role="status" className="text-[0.8125rem] text-[var(--ink-muted)]">
+            <p
+              id="home-location-note"
+              role="status"
+              className={
+                locationError
+                  ? 'mt-2 w-fit rounded-lg bg-[var(--surface-elevated)] px-3 py-2 text-sm font-medium text-[var(--ink-primary)]'
+                  : 'sr-only'
+              }
+            >
               {locationError || 'Tu ubicación se usa solo en este dispositivo.'}
             </p>
           </div>
-
-          <ul className="grid max-w-xl grid-cols-3 border-y border-[var(--border-hairline)]" aria-label={`Resumen de ${place}`}>
-            {counts.map((item, index) => (
-              <li key={item.id} className={index > 0 ? 'border-l border-[var(--border-hairline)]' : ''}>
-                <a
-                  href={item.href}
-                  onClick={(event) => {
-                    event.preventDefault();
-                    goToSection(item.id);
-                  }}
-                  className={`group block py-4 pr-2 ${index > 0 ? 'pl-3 sm:pl-5' : ''}`}
-                >
-                  <span className="block text-3xl font-bold tabular-nums tracking-tight text-[var(--ink-primary)]">
-                    {item.waiting ? <SkeletonLine width="w-8" /> : item.missing ? '–' : item.value}
-                  </span>
-                  <span className="text-[0.8125rem] leading-tight text-[var(--ink-secondary)] group-hover:underline sm:text-sm">
-                    {item.missing ? `${item.many}: sin datos` : item.waiting ? item.many : plural(item.value, item.one, item.many)}
-                  </span>
-                </a>
-              </li>
-            ))}
-          </ul>
-
-          <div className="grid max-w-xl grid-cols-2 gap-2 sm:grid-cols-3">
-            <Button className="col-span-2 h-12 cursor-pointer px-4 sm:col-span-1" onClick={onDonate}>
-              <HandHeart aria-hidden="true" />
-              Donar insumos
-            </Button>
-            <Button variant="outline" className="h-12 cursor-pointer px-4" onClick={onReport}>
-              <Megaphone aria-hidden="true" />
-              Reportar
-            </Button>
-            <Button variant="outline" className="h-12 cursor-pointer px-4" onClick={onVolunteer}>
-              <Users aria-hidden="true" />
-              Ser voluntario
-            </Button>
-          </div>
         </div>
 
-        <div className="relative">
+        <ul className="relative -mt-[19rem] grid gap-2.5 px-3 sm:px-6 md:-mt-20 md:grid-cols-3 md:gap-4">
+          {tasks.map((task) => (
+            <li key={task.title}>
+              <button
+                type="button"
+                onClick={task.onSelect}
+                className={`group flex h-full min-h-22 w-full cursor-pointer items-center gap-4 rounded-2xl p-3.5 text-left text-[var(--ink-primary)] shadow-[var(--nb-shadow-lg)] transition-transform hover:-translate-y-0.5 motion-reduce:transform-none md:p-5 ${task.tone}`}
+              >
+                <Pictogram name={task.picture} className="size-15 shrink-0 lg:size-18" />
+                <span>
+                  <span className="block text-lg font-bold leading-tight tracking-tight group-hover:underline">
+                    {task.title}
+                  </span>
+                  <span className="mt-1 block text-sm leading-snug">{task.detail}</span>
+                </span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+
+      <section
+        aria-labelledby="situacion-title"
+        className="grid items-start gap-x-12 gap-y-8 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)]"
+      >
+        <div ref={mapRef} className="relative mx-auto w-full max-w-[36rem] scroll-mt-20">
           <EcuadorMap
             points={mapPoints}
             roads={mapRoads}
@@ -265,19 +301,96 @@ export default function CitizenHome({
             selectedProvince={province}
             onSelectProvince={selectProvince}
             summary={`Mapa de Ecuador con ${mapPoints.length} puntos de donación y ${mapRoads.length} vías o puentes afectados. Usa la lista de provincias para filtrar.`}
-            className="mx-auto max-w-[36rem]"
           />
           {province && (
             <Button
-              variant="secondary"
-              className="absolute right-0 top-0 h-11 cursor-pointer px-3"
+              variant="outline"
+              className="absolute right-3 top-3 h-11 cursor-pointer rounded-xl px-3.5 shadow-[var(--nb-shadow-md)]"
               onClick={() => selectProvince('')}
             >
-              {province}
-              <X aria-hidden="true" />
-              <span className="sr-only">Quitar filtro de provincia</span>
+              <ZoomOut aria-hidden="true" />
+              Ver todo Ecuador
             </Button>
           )}
+        </div>
+
+        <div className="space-y-8">
+          <div>
+            <h3
+              id="situacion-title"
+              className="text-2xl font-bold tracking-tight text-[var(--ink-primary)] sm:text-[1.75rem]"
+            >
+              {province ? `Ahora en ${province}` : 'Ahora en Ecuador'}
+            </h3>
+            <p className="mt-1 text-sm text-[var(--ink-secondary)]">
+              {province ? 'Toca otra provincia para moverte por el mapa.' : 'Toca una provincia para acercarte.'}
+            </p>
+            <ul className="mt-5 grid grid-cols-2 gap-x-3 gap-y-5" aria-label={`Resumen de ${place}`}>
+              {counts.map((item) => {
+                const Icon: LucideIcon = item.icon;
+                return (
+                  <li key={item.id}>
+                    <a
+                      href={item.href}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        goToSection(item.id);
+                      }}
+                      className="group flex items-center gap-3 rounded-lg"
+                    >
+                      <span className={`grid size-12 shrink-0 place-items-center rounded-full ${item.tone}`}>
+                        <Icon className="size-5" aria-hidden="true" />
+                      </span>
+                      <span>
+                        <span className="block text-3xl font-extrabold leading-none tabular-nums tracking-tight text-[var(--ink-primary)]">
+                          {item.waiting ? <SkeletonLine width="w-8" /> : item.missing ? '–' : item.value}
+                        </span>
+                        <span className="mt-1 block text-[0.8125rem] leading-tight text-[var(--ink-secondary)] group-hover:underline">
+                          {item.missing ? `${item.many}: sin datos` : item.waiting ? item.many : plural(item.value, item.one, item.many)}
+                        </span>
+                      </span>
+                    </a>
+                  </li>
+                );
+              })}
+              {sea && (
+                <li>
+                  <button type="button" onClick={onOpenLive} className="group flex cursor-pointer items-center gap-3 rounded-lg text-left">
+                    <span className="grid size-12 shrink-0 place-items-center rounded-full bg-[var(--task-inform)] text-[var(--water)]">
+                      <Thermometer className="size-5" aria-hidden="true" />
+                    </span>
+                    <span>
+                      <span className="block text-3xl font-extrabold leading-none tabular-nums tracking-tight text-[var(--ink-primary)]">
+                        {formatAnomaly(sea.anomaly)}
+                      </span>
+                      <span className="mt-1 block text-[0.8125rem] leading-tight text-[var(--ink-secondary)] group-hover:underline">
+                        mar frente a lo normal
+                      </span>
+                    </span>
+                  </button>
+                </li>
+              )}
+            </ul>
+          </div>
+
+          <div>
+            <h3 className="text-xl font-bold tracking-tight text-[var(--ink-primary)]">¿Qué puedo llevar?</h3>
+            <p className="mt-1 text-sm text-[var(--ink-secondary)]">Elige lo que tienes y busca dónde entregarlo.</p>
+            <ul className="mt-4 grid grid-cols-3 gap-2.5">
+              {SUPPLIES.map((supply) => (
+                <li key={supply.category}>
+                  <button
+                    type="button"
+                    onClick={() => onDonateCategory(supply.category)}
+                    className="flex h-full w-full cursor-pointer flex-col items-center gap-2 rounded-2xl bg-[var(--surface-elevated)] px-1.5 pb-3 pt-4 text-center text-sm font-semibold text-[var(--ink-primary)] transition-colors hover:bg-[var(--accent-soft)]"
+                  >
+                    <Pictogram name={supply.picture} className="size-15 sm:size-17" />
+                    {supply.label}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          </div>
         </div>
       </section>
 
